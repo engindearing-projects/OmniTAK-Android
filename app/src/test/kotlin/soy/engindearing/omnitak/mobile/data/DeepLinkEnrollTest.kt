@@ -79,6 +79,25 @@ class DeepLinkEnrollTest {
         assertNull(port)
     }
 
+    // ── sanitizeCallsign (pure JVM, always runs) ──────────────────────────
+
+    @Test
+    fun sanitizeCallsign_trimsAndKeeps() {
+        assertEquals("ROCKFACE", DeepLinkImport.sanitizeCallsign("  ROCKFACE "))
+    }
+
+    @Test
+    fun sanitizeCallsign_blankOrAbsentIsNull() {
+        assertNull(DeepLinkImport.sanitizeCallsign(null))
+        assertNull(DeepLinkImport.sanitizeCallsign("   "))
+    }
+
+    @Test
+    fun sanitizeCallsign_dropsControlCharactersAndCaps() {
+        assertEquals("ALPHA1", DeepLinkImport.sanitizeCallsign("ALPHA\n1\u0000"))
+        assertEquals(DeepLinkImport.MAX_CALLSIGN, DeepLinkImport.sanitizeCallsign("X".repeat(100))!!.length)
+    }
+
     // ── isEnrollLink / parseEnrollLink (need Uri.parse — skipped on stub) ──
 
     private fun parsed(uriString: String): Uri? =
@@ -124,6 +143,17 @@ class DeepLinkEnrollTest {
         assertEquals(8446, cfg.enrollmentPort)  // separate default enroll port
         assertTrue(cfg.useTLS)
         assertTrue(cfg.needsEnrollment)
+    }
+
+    @Test
+    fun parseEnrollLink_readsOptionalCallsign() {
+        val uri = parsed(
+            "tak://com.atakmap.app/enroll?host=tak.example.com&username=u&token=t&callsign=ROCKFACE",
+        )
+        assumeTrue("Uri.parse stubbed on JVM", uri != null)
+        assertEquals("ROCKFACE", DeepLinkImport.parseEnrollLink(uri!!)!!.callsign)
+        val without = parsed("tak://com.atakmap.app/enroll?host=tak.example.com&username=u&token=t")
+        assertNull(DeepLinkImport.parseEnrollLink(without!!)!!.callsign)
     }
 
     @Test
