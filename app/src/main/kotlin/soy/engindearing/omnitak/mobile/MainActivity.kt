@@ -186,7 +186,7 @@ class MainActivity : ComponentActivity() {
                 ).show()
                 return
             }
-            enrollFromDeepLink(uri, enrollCfg)
+            enrollFromDeepLink(enrollCfg)
             return
         }
 
@@ -205,12 +205,13 @@ class MainActivity : ComponentActivity() {
         // username + password on a TLS server → CSR auto-enroll (easy connect).
         // Otherwise fall back to the cert-less add (plain TCP / anon SSL).
         if (cfg.needsEnrollment) {
-            enrollFromDeepLink(uri, cfg)
+            enrollFromDeepLink(cfg)
         } else {
             val app = applicationContext as OmniTAKApp
             val server = DeepLinkImport.toServer(cfg)
             app.serverManager.addServer(server)
-            Log.i("OmniTAK", "Imported server '${server.name}' from $uri")
+            // The link itself is never logged: it can carry a password.
+            Log.i("OmniTAK", "Imported server ${DeepLinkImport.logLabel(cfg)} from a link")
             Toast.makeText(
                 this,
                 "Added server: ${server.name} (${server.host}:${server.port})",
@@ -225,7 +226,7 @@ class MainActivity : ComponentActivity() {
      * Server's `/Marti/api/tls/signClient/v2` endpoint, then add the
      * server with the enrolled `.p12` wired up. Mirrors EnrollServerScreen.
      */
-    private fun enrollFromDeepLink(uri: android.net.Uri, cfg: ImportedServerConfig) {
+    private fun enrollFromDeepLink(cfg: ImportedServerConfig) {
         val app = applicationContext as OmniTAKApp
         Toast.makeText(this, "Enrolling with ${cfg.host}…", Toast.LENGTH_SHORT).show()
 
@@ -246,9 +247,7 @@ class MainActivity : ComponentActivity() {
             result.onSuccess { enrolled ->
                 // The issuing server named this operator: take its callsign, so
                 // the operator shows correctly on the team's map with nothing to type.
-                cfg.callsign?.let { callsign ->
-                    app.userPrefsStore.update { it.copy(callsign = callsign) }
-                }
+                DeepLinkImport.applyLinkCallsign(app.userPrefsStore, cfg)
                 app.serverManager.addServer(
                     TAKServer(
                         name = cfg.name,
@@ -269,10 +268,11 @@ class MainActivity : ComponentActivity() {
                         enrollmentPort = cfg.enrollmentPort,
                     ),
                 )
-                Log.i("OmniTAK", "Enrolled + added server '${cfg.name}' from $uri")
+                // The link itself is never logged: it carries the enrollment token.
+                Log.i("OmniTAK", "Enrolled + added server ${DeepLinkImport.logLabel(cfg)} from a link")
                 Toast.makeText(
                     this@MainActivity,
-                    "Enrolled & connected: ${cfg.name}" + (cfg.callsign?.let { " as $it" } ?: ""),
+                    DeepLinkImport.enrolledMessage(cfg),
                     Toast.LENGTH_LONG,
                 ).show()
             }

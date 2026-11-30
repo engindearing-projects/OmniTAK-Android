@@ -34,7 +34,7 @@ Three on-ramps, all of them work today on both platforms:
 | `/connect` (or bare query) | ✅ | ✅ | `host`, `port`, `proto`/`protocol`, `username`, `password`, `name`. |
 | `/import?url=...` | ✅ | ✅ | http(s) only. Downloads zip, runs data-package importer. |
 | `/preference?keyN=...&typeN=...&valueN=...` | ✅ | ✅ | Indexed groups. Unknown keys silently dropped. |
-| `/enroll?host=...&username=...&token=...` | partial (stages server stub) | ✅ full CSR flow | Full Android CSR enrollment is GAP-081, in flight. |
+| `/enroll?host=...&username=...&token=...` | ✅ full CSR flow; optional `callsign` sets the operator callsign once enrolled | ✅ full CSR flow | Same on a link opened from outside the app and on a QR scanned in the app. |
 
 ## Android keys (`app/.../data/UserPrefs.kt`)
 
@@ -150,6 +150,5 @@ Stored in `MeshDeviceConfigStore` (UserDefaults), pushed via the same
 
 | Gap | What it adds |
 |---|---|
-| GAP-081 | Full CSR enrollment on Android (port 8446). iOS has it today; Android currently stages the server stub when `/enroll` fires. |
 | GAP-108 | Server-pushed remote config, operator publishes PLI intervals, basemap defaults, callsign rules, etc. from OpenTAKserver to every connected EUD. |
 | GAP-109a (iOS) | Push-to-device write path for Meshtastic admin messages. Shipped on Android; iOS pending. |
