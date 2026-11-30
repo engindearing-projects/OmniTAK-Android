@@ -214,6 +214,13 @@ object DeepLinkImport {
         "Enrolled & connected: ${cfg.name}" + (cfg.callsign?.let { " as $it" } ?: "")
 
     /**
+     * How a server that came from a link is named in the log: its name and address only. The
+     * link itself must never be logged, because it carries the enrollment token or a password,
+     * and the device log ends up in bug reports.
+     */
+    fun logLabel(cfg: ImportedServerConfig): String = "'${cfg.name}' (${cfg.host}:${cfg.port})"
+
+    /**
      * Split a `host` or `host:port` string into (host, port?). Tolerates a
      * trailing colon with no port and a non-numeric port (treated as no
      * port). Bracketed IPv6 literals (`[::1]:8089`) are handled so the
