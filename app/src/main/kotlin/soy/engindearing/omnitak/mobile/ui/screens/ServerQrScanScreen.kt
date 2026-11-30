@@ -361,6 +361,8 @@ private fun enrollAndAdd(
             }
         }
         result.onSuccess { enrolled ->
+            // Same as a link opened from outside the app: the callsign the link names.
+            DeepLinkImport.applyLinkCallsign(app.userPrefsStore, cfg)
             app.serverManager.addServer(
                 TAKServer(
                     name = cfg.name,
@@ -380,7 +382,7 @@ private fun enrollAndAdd(
             withContext(Dispatchers.Main) {
                 Toast.makeText(
                     appCtx,
-                    "Enrolled & connected: ${cfg.name}",
+                    DeepLinkImport.enrolledMessage(cfg),
                     Toast.LENGTH_LONG,
                 ).show()
             }

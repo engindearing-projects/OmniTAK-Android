@@ -199,6 +199,21 @@ object DeepLinkImport {
     internal const val MAX_CALLSIGN = 40
 
     /**
+     * After a successful enrollment, take the callsign the link named, if it named one. Both
+     * enrollment paths call this (a link opened from outside the app, and a QR scanned in the
+     * app), so the same link gives the same result either way. A link without `callsign`
+     * leaves the operator's callsign as it is.
+     */
+    suspend fun applyLinkCallsign(prefs: UserPrefsStore, cfg: ImportedServerConfig) {
+        val callsign = cfg.callsign ?: return
+        prefs.update { it.copy(callsign = callsign) }
+    }
+
+    /** What the operator is told once an enrollment has gone through. */
+    fun enrolledMessage(cfg: ImportedServerConfig): String =
+        "Enrolled & connected: ${cfg.name}" + (cfg.callsign?.let { " as $it" } ?: "")
+
+    /**
      * Split a `host` or `host:port` string into (host, port?). Tolerates a
      * trailing colon with no port and a non-numeric port (treated as no
      * port). Bracketed IPv6 literals (`[::1]:8089`) are handled so the
