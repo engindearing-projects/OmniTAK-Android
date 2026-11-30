@@ -244,6 +244,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
             result.onSuccess { enrolled ->
+                // The issuing server named this operator: take its callsign, so
+                // the operator shows correctly on the team's map with nothing to type.
+                cfg.callsign?.let { callsign ->
+                    app.userPrefsStore.update { it.copy(callsign = callsign) }
+                }
                 app.serverManager.addServer(
                     TAKServer(
                         name = cfg.name,
@@ -267,7 +272,7 @@ class MainActivity : ComponentActivity() {
                 Log.i("OmniTAK", "Enrolled + added server '${cfg.name}' from $uri")
                 Toast.makeText(
                     this@MainActivity,
-                    "Enrolled & connected: ${cfg.name}",
+                    "Enrolled & connected: ${cfg.name}" + (cfg.callsign?.let { " as $it" } ?: ""),
                     Toast.LENGTH_LONG,
                 ).show()
             }

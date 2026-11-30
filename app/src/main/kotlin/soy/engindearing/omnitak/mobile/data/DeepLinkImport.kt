@@ -43,6 +43,10 @@ data class ImportedServerConfig(
     // self-signed and publicly-trusted (Let's Encrypt) endpoints. Override
     // with trust=ca / trustselfsigned=false on the link for strict validation.
     val trustSelfSigned: Boolean = true,
+    // Optional callsign the issuing server assigns this operator. Applied to
+    // the operator's own callsign after a successful enrollment, so a team
+    // server can onboard a phone with nothing to type. Null = leave as is.
+    val callsign: String? = null,
 ) {
     /**
      * A TLS server with username + password can't connect with bare creds —
@@ -175,8 +179,24 @@ object DeepLinkImport {
             password = token,         // token = the enrollment Basic-auth secret
             enrollmentPort = enrollmentPort,
             trustSelfSigned = trustSelfSigned,
+            callsign = sanitizeCallsign(uri.getQueryParameter("callsign")),
         )
     }
+
+    /**
+     * An optional `callsign=` from an enrollment link, made safe to use as
+     * the operator's callsign: trimmed, control characters dropped, at most
+     * [MAX_CALLSIGN] characters. Null when absent or blank, so the operator's
+     * current callsign is kept.
+     *
+     * `internal` so it can be unit-tested without Robolectric.
+     */
+    internal fun sanitizeCallsign(raw: String?): String? {
+        val cleaned = raw?.filterNot { it.isISOControl() }?.trim() ?: return null
+        return cleaned.take(MAX_CALLSIGN).trim().takeIf { it.isNotEmpty() }
+    }
+
+    internal const val MAX_CALLSIGN = 40
 
     /**
      * Split a `host` or `host:port` string into (host, port?). Tolerates a
