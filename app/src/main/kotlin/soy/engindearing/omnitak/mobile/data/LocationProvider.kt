@@ -5,8 +5,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -48,9 +53,44 @@ data class SelfFix(
     val elapsedRealtimeMs: Long? = null,
 )
 
+/**
+ * Which of the platform's own location providers to listen to when Google Play
+ * services can't give fixes: Android's fused provider where the platform has one
+ * (API 31+), else GPS and network together. Pure so it can be unit tested.
+ */
+internal object PlatformLocationProviders {
+    /** LocationManager.FUSED_PROVIDER, which only exists from API 31 (spelled out for minSdk 26). */
+    private const val FUSED = "fused"
+
+    fun pick(sdkInt: Int, available: Collection<String>): List<String> {
+        if (sdkInt >= 31 && FUSED in available) {
+            return listOf(FUSED)
+        }
+        return listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            .filter { it in available }
+    }
+}
+
 class LocationProvider(private val context: Context) {
 
-    private val client = LocationServices.getFusedLocationProviderClient(context)
+    // Google Play services' fused provider when the device has a working Play
+    // services. Without one (de-Googled ROMs, a work profile whose manager hides
+    // Play services, Play services disabled) every call on this client fails,
+    // and the map never gets a fix. Those devices use Android's own
+    // LocationManager instead (startPlatform).
+    private val client by lazy { LocationServices.getFusedLocationProviderClient(context) }
+    private val locationManager by lazy { context.getSystemService(LocationManager::class.java) }
+    private var usingPlatform = false
+
+    private val platformListener = LocationListener { loc -> offerFix(loc.toSelfFix()) }
+
+    private fun playServicesUsable(): Boolean =
+        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+
+    private fun platformProviders(): List<String> {
+        val lm = locationManager ?: return emptyList()
+        return PlatformLocationProviders.pick(Build.VERSION.SDK_INT, lm.getProviders(true))
+    }
     private val _fix = MutableStateFlow<SelfFix?>(null)
     val fix: StateFlow<SelfFix?> = _fix.asStateFlow()
 
@@ -87,10 +127,18 @@ class LocationProvider(private val context: Context) {
     fun start(intervalMs: Long = 10_000L): Boolean {
         if (started) return true
         if (!hasPermission()) return false
+        started = true
+        if (!playServicesUsable()) {
+            startPlatform(intervalMs)
+            return true
+        }
         val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
             .setMinUpdateIntervalMillis(intervalMs / 2)
             .build()
         client.requestLocationUpdates(req, callback, Looper.getMainLooper())
+            // Play services present but refusing (disabled, too old, blocked):
+            // the platform still knows where we are.
+            .addOnFailureListener { if (started && !usingPlatform) startPlatform(intervalMs) }
         client.lastLocation.addOnSuccessListener { loc ->
             // Suppress fixes older than 5 minutes — better to wait for a fresh
             // one than show last-week's location as LIVE on cold start. (The
@@ -100,13 +148,52 @@ class LocationProvider(private val context: Context) {
                 offerFix(loc.toSelfFix())
             }
         }
-        started = true
         return true
+    }
+
+    /** Fixes from Android's own LocationManager (no Google Play services needed). */
+    @SuppressLint("MissingPermission")
+    private fun startPlatform(intervalMs: Long) {
+        val lm = locationManager ?: return
+        val providers = platformProviders()
+        for (provider in providers) {
+            try {
+                lm.requestLocationUpdates(provider, intervalMs, 0f, platformListener, Looper.getMainLooper())
+            } catch (e: IllegalArgumentException) {
+                // the provider went away between listing and asking
+            } catch (e: SecurityException) {
+                // permission revoked meanwhile
+            }
+        }
+        usingPlatform = true
+        offerLastKnown(lm, providers)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun offerLastKnown(lm: LocationManager, providers: List<String>) {
+        for (provider in providers) {
+            val loc = try {
+                lm.getLastKnownLocation(provider)
+            } catch (e: SecurityException) {
+                null
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+            // Same rule as the fused cache: nothing older than 5 minutes shows as live.
+            if (loc != null && System.currentTimeMillis() - loc.time < 5 * 60_000L) {
+                offerFix(loc.toSelfFix())
+            }
+        }
     }
 
     fun stop() {
         if (!started) return
-        client.removeLocationUpdates(callback)
+        if (usingPlatform) {
+            locationManager?.removeUpdates(platformListener)
+            usingPlatform = false
+        } else {
+            client.removeLocationUpdates(callback)
+        }
         started = false
     }
 
@@ -139,6 +226,25 @@ class LocationProvider(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun requestImmediateFix(): Boolean {
         if (!hasPermission()) return false
+        if (usingPlatform || !playServicesUsable()) {
+            val lm = locationManager ?: return false
+            val providers = platformProviders()
+            offerLastKnown(lm, providers)
+            if (Build.VERSION.SDK_INT >= 30) {
+                for (provider in providers) {
+                    try {
+                        lm.getCurrentLocation(provider, null, context.mainExecutor) { loc ->
+                            if (loc != null) offerFix(loc.toSelfFix())
+                        }
+                    } catch (e: IllegalArgumentException) {
+                        // the provider went away
+                    } catch (e: SecurityException) {
+                        // permission revoked meanwhile
+                    }
+                }
+            }
+            return true
+        }
         client.lastLocation.addOnSuccessListener { loc ->
             if (loc != null && System.currentTimeMillis() - loc.time < 5 * 60_000L) {
                 offerFix(loc.toSelfFix())
