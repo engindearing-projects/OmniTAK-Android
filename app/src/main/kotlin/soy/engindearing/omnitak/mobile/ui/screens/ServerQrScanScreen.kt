@@ -361,8 +361,8 @@ private fun enrollAndAdd(
             }
         }
         result.onSuccess { enrolled ->
-            // Same as a link opened from outside the app: the callsign the link names.
-            DeepLinkImport.applyLinkCallsign(app.userPrefsStore, cfg)
+            // Same as a link opened from outside the app: the callsign and basemap the link names.
+            DeepLinkImport.applyLinkSettings(app.userPrefsStore, cfg)
             app.serverManager.addServer(
                 TAKServer(
                     name = cfg.name,
