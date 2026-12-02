@@ -1,6 +1,7 @@
 package soy.engindearing.omnitak.mobile.data
 
 import android.net.Uri
+import soy.engindearing.omnitak.mobile.ui.components.normalizeTileUrlPlaceholders
 
 /**
  * GAP-105 rest — onboarding via deep link. Mirrors ATAK / OpenTAKserver's
@@ -47,6 +48,10 @@ data class ImportedServerConfig(
     // the operator's own callsign after a successful enrollment, so a team
     // server can onboard a phone with nothing to type. Null = leave as is.
     val callsign: String? = null,
+    // Optional basemap the issuing server offers (an XYZ tile template, https only). Applied as
+    // the Custom basemap after a successful enrollment, so a team that serves its own map tiles
+    // (offline imagery on its own network) gets them with nothing to type. Null = leave as is.
+    val tileUrl: String? = null,
 ) {
     /**
      * A TLS server with username + password can't connect with bare creds —
@@ -180,8 +185,27 @@ object DeepLinkImport {
             enrollmentPort = enrollmentPort,
             trustSelfSigned = trustSelfSigned,
             callsign = sanitizeCallsign(uri.getQueryParameter("callsign")),
+            tileUrl = sanitizeTileUrl(uri.getQueryParameter("tiles")),
         )
     }
+
+    /**
+     * An optional `tiles=` from an enrollment link: the basemap's XYZ tile template
+     * (`https://host/{z}/{x}/{y}.png`, the same form the Custom basemap field takes). Only an
+     * https template with `{z}`, `{x}` and `{y}` is taken (after the usual `${z}` / `{$z}`
+     * variants are normalised); anything else is ignored and the basemap is left as it is.
+     *
+     * `internal` so it can be unit-tested without Robolectric.
+     */
+    internal fun sanitizeTileUrl(raw: String?): String? {
+        val url = normalizeTileUrlPlaceholders(raw?.trim() ?: return null)
+        if (url.isEmpty() || url.length > MAX_TILE_URL || url.any { it.isISOControl() || it.isWhitespace() }) return null
+        if (!url.startsWith("https://", ignoreCase = true) || url.length <= "https://".length) return null
+        if (listOf("{z}", "{x}", "{y}").any { it !in url }) return null
+        return url
+    }
+
+    internal const val MAX_TILE_URL = 1024
 
     /**
      * An optional `callsign=` from an enrollment link, made safe to use as
@@ -199,14 +223,19 @@ object DeepLinkImport {
     internal const val MAX_CALLSIGN = 40
 
     /**
-     * After a successful enrollment, take the callsign the link named, if it named one. Both
-     * enrollment paths call this (a link opened from outside the app, and a QR scanned in the
-     * app), so the same link gives the same result either way. A link without `callsign`
-     * leaves the operator's callsign as it is.
+     * After a successful enrollment, take what the link named: the callsign, and the basemap
+     * (`tiles`, set as the Custom basemap). Both enrollment paths call this (a link opened from
+     * outside the app, and a QR scanned in the app), so the same link gives the same result
+     * either way. What the link doesn't name is left as it is.
      */
-    suspend fun applyLinkCallsign(prefs: UserPrefsStore, cfg: ImportedServerConfig) {
-        val callsign = cfg.callsign ?: return
-        prefs.update { it.copy(callsign = callsign) }
+    suspend fun applyLinkSettings(prefs: UserPrefsStore, cfg: ImportedServerConfig) {
+        if (cfg.callsign == null && cfg.tileUrl == null) return
+        prefs.update { current ->
+            var next = current
+            cfg.callsign?.let { next = next.copy(callsign = it) }
+            cfg.tileUrl?.let { next = next.copy(mapProvider = MapProvider.WMTS_CUSTOM, customTileUrl = it) }
+            next
+        }
     }
 
     /** What the operator is told once an enrollment has gone through. */
