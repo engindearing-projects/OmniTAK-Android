@@ -20,6 +20,19 @@ object CotBuilders {
         CotXml.isoSeconds(System.currentTimeMillis() + seconds * 1000L)
 
     /**
+     * [rebuildEvent]'s stale time for an event that has none: two minutes, which suits a
+     * position report, such as one the mesh relay forwards to the server.
+     */
+    const val DEFAULT_STALE_SECONDS = 120L
+
+    /**
+     * The stale time of a marker the operator drops and sends: one hour, as the iOS app sends its
+     * markers. A marker sent with [DEFAULT_STALE_SECONDS] went stale two minutes after the drop,
+     * and teammates' clients took it off their maps.
+     */
+    const val MARKER_STALE_SECONDS = 3_600L
+
+    /**
      * `t-x-d-d` "Tasking Delete Data" — the canonical TAK delete
      * primitive. Sent to the server, it propagates to other EUDs which
      * remove the target marker from their map. The deleter's own UID
@@ -52,11 +65,15 @@ object CotBuilders {
      * Falls back to event.rawXml when present (preserves any extension
      * detail elements like <chat>, <usericon>, mil-std symbology).
      */
-    fun rebuildEvent(event: CoTEvent, destUids: List<String>): String {
+    fun rebuildEvent(
+        event: CoTEvent,
+        destUids: List<String>,
+        staleSecondsIfUnset: Long = DEFAULT_STALE_SECONDS,
+    ): String {
         // If the original parsed XML is around, re-wrap it with the
         // injected <dest> elements. Otherwise synthesize a minimal CoT.
         val now = event.timeIso ?: nowIso()
-        val stale = event.staleIso ?: isoOffset(120)
+        val stale = event.staleIso ?: isoOffset(staleSecondsIfUnset)
         val detail = buildString {
             append("<detail>")
             append("<contact")

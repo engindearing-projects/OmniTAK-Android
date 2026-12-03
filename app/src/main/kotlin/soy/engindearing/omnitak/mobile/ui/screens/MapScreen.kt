@@ -2102,7 +2102,11 @@ fun MapScreen(
                     // which of the two actually happened.
                     scope.launch {
                         val xml = soy.engindearing.omnitak.mobile.domain.CotBuilders
-                            .rebuildEvent(event, destUids = emptyList())
+                            .rebuildEvent(
+                                event,
+                                destUids = emptyList(),
+                                staleSecondsIfUnset = soy.engindearing.omnitak.mobile.domain.CotBuilders.MARKER_STALE_SECONDS,
+                            )
                         val sent = runCatching { app.serverManager.sendCoT(xml) }
                             .getOrDefault(false)
                         // #171 — also fan the marker out over the active mesh
@@ -2236,7 +2240,11 @@ fun MapScreen(
                         // peers see the dropped marker, offline stays local.
                         scope.launch {
                             val xml = soy.engindearing.omnitak.mobile.domain.CotBuilders
-                                .rebuildEvent(event, destUids = emptyList())
+                                .rebuildEvent(
+                                event,
+                                destUids = emptyList(),
+                                staleSecondsIfUnset = soy.engindearing.omnitak.mobile.domain.CotBuilders.MARKER_STALE_SECONDS,
+                            )
                             val sent = runCatching { app.serverManager.sendCoT(xml) }
                                 .getOrDefault(false)
                             // #171 — fan out over the active mesh too.
@@ -2289,7 +2297,11 @@ fun MapScreen(
                     )
                     scope.launch {
                         val xml = soy.engindearing.omnitak.mobile.domain.CotBuilders
-                            .rebuildEvent(femaEvent, destUids = emptyList())
+                            .rebuildEvent(
+                                femaEvent,
+                                destUids = emptyList(),
+                                staleSecondsIfUnset = soy.engindearing.omnitak.mobile.domain.CotBuilders.MARKER_STALE_SECONDS,
+                            )
                         runCatching { app.serverManager.sendCoT(xml) }
                         // #171 — fan the FEMA marker out over the active mesh
                         // (TAKPacketV2 carries the iconset so peers render it).
