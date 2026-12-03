@@ -69,8 +69,11 @@ import soy.engindearing.omnitak.mobile.data.CaTrust
 import soy.engindearing.omnitak.mobile.data.CertVault
 import soy.engindearing.omnitak.mobile.data.ConnectionProtocol
 import soy.engindearing.omnitak.mobile.data.ManualPinResult
+import soy.engindearing.omnitak.mobile.data.MartiApiPortInput
 import soy.engindearing.omnitak.mobile.data.TAKServer
+import soy.engindearing.omnitak.mobile.data.TakRestApiClient
 import soy.engindearing.omnitak.mobile.data.discovery.TakNsdDiscovery
+import soy.engindearing.omnitak.mobile.i18n.Loc
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalAccent
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalBackground
 
@@ -85,6 +88,9 @@ fun AddServerScreen(onDone: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var host by remember { mutableStateOf("") }
     var portText by remember { mutableStateOf("8089") }
+    // #199 - the Marti REST API port (Mission Sync, Data Sync), for a server that remaps it off
+    // 8443. Optional: empty keeps the default and is stored as no port.
+    var apiPortText by remember { mutableStateOf("") }
     var useTLS by remember { mutableStateOf(true) }
     // GAP-105 — basic-auth credentials. Either both fields filled or both blank.
     var username by remember { mutableStateOf("") }
@@ -166,7 +172,9 @@ fun AddServerScreen(onDone: () -> Unit) {
     }
 
     val port = portText.toIntOrNull()
-    val canSave = name.isNotBlank() && host.isNotBlank() && port != null && port in 1..65535
+    val apiPort = MartiApiPortInput.parse(apiPortText)
+    val canSave = name.isNotBlank() && host.isNotBlank() && port != null && port in 1..65535 &&
+        apiPort != MartiApiPortInput.Invalid
 
     // #158 — live Bonjour/mDNS browse of _tak._tcp while this screen is open
     // (stops when it leaves composition). Tapping a hit prefills the form;
@@ -200,6 +208,7 @@ fun AddServerScreen(onDone: () -> Unit) {
                             useTLS && certName != null && it.isNotEmpty()
                         },
                         caCertificateName = caName.takeIf { useTLS },
+                        secureApiPort = (apiPort as? MartiApiPortInput.Port)?.value,
                     ),
                 )
                 onDone()
@@ -345,6 +354,29 @@ fun AddServerScreen(onDone: () -> Unit) {
                 value = portText,
                 onValueChange = { portText = it.filter { c -> c.isDigit() }.take(5) },
                 label = { Text("Port") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                colors = tacticalOutlineColors(),
+            )
+
+            // #199 - blank is the default, 8443. Only a port from 1 to 65535 is accepted; anything else
+            // says so here and keeps Save off.
+            OutlinedTextField(
+                value = apiPortText,
+                onValueChange = { apiPortText = it.filter { c -> c.isDigit() }.take(5) },
+                label = { Text(Loc.t("addserver.apiPort")) },
+                placeholder = { Text(TakRestApiClient.SECURE_API_PORT.toString()) },
+                supportingText = {
+                    Text(
+                        if (apiPort == MartiApiPortInput.Invalid) {
+                            Loc.t("addserver.apiPort.invalid")
+                        } else {
+                            Loc.t("addserver.apiPort.hint")
+                        },
+                    )
+                },
+                isError = apiPort == MartiApiPortInput.Invalid,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

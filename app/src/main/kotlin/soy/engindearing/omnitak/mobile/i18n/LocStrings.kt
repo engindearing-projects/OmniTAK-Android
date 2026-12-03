@@ -213,6 +213,11 @@ internal object LocStrings {
         "servers.delete.body" to "This removes the server and its enrollment (client certificate reference, CA pin). You may need admin credentials to enroll again.",
         "servers.delete.confirm" to "Delete",
 
+        // Add Server screen
+        "addserver.apiPort" to "Marti API port (optional)",
+        "addserver.apiPort.hint" to "Mission Sync and Data Sync use this port. Leave it empty for 8443 unless your server remaps its REST API.",
+        "addserver.apiPort.invalid" to "Enter a port from 1 to 65535, or leave it empty for 8443.",
+
         // Mission Sync
         "mission.new.title" to "New Mission",
         "mission.new.name" to "Name",
@@ -446,6 +451,11 @@ internal object LocStrings {
         "servers.delete.title" to "刪除「%s」？",
         "servers.delete.body" to "這會移除伺服器及其註冊資料（用戶端憑證參照、CA 指紋）。重新註冊可能需要管理員憑證。",
         "servers.delete.confirm" to "刪除",
+
+        // Add Server screen
+        "addserver.apiPort" to "Marti API 連接埠（選填）",
+        "addserver.apiPort.hint" to "任務同步與資料同步使用此連接埠。除非伺服器已改用其他 REST API 連接埠，否則請留空（預設 8443）。",
+        "addserver.apiPort.invalid" to "請輸入 1 到 65535 之間的連接埠，或留空使用 8443。",
 
         // Mission Sync
         "mission.new.title" to "新增任務",
