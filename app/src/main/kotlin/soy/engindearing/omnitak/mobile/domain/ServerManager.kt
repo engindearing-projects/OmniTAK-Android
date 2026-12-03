@@ -438,16 +438,20 @@ class ServerManager(
      * keeps its certificate and its pin. The name, host, port and protocol always
      * come from the form. A client certificate (with its password), a CA, a user
      * name and a password come from the form when given, and a CA picked now also
-     * turns an earlier trust-all choice off. The entry keeps its id, so its place
-     * in the list and its part as the active server stay, and so do the ports and
-     * the default flag, which that screen does not ask for.
+     * turns an earlier trust-all choice off. The Marti API port ([TAKServer.secureApiPort])
+     * follows the same rule: a port typed in the form replaces the entry's, an empty
+     * field keeps it. There is no Edit Server screen, so adding the server again is how
+     * that port is changed (#199). The entry keeps its id, so its place in the list and
+     * its part as the active server stay, and so do the enrollment port and the default
+     * flag, which that screen does not ask for.
      *
      * [addServer] would hand the old entry back unchanged, so someone whose
      * hand-added server was refused could not fix it by adding it again with its
      * CA. The live connection is dropped and dialed again when anything but the
-     * name changed; a rename alone leaves it running. With no match this is
-     * [addServer]. QR scan, enrollment and data package imports keep using
-     * [addServer].
+     * name or the Marti API port changed (that port is only read when the REST
+     * client is built, so a rename or a new port alone leaves the stream running).
+     * With no match this is [addServer]. QR scan, enrollment and data package
+     * imports keep using [addServer].
      */
     fun addOrReplaceServer(server: TAKServer): TAKServer {
         val existing = _servers.value.firstOrNull { it.matchesEndpoint(server) } ?: return addServer(server)
@@ -455,7 +459,7 @@ class ServerManager(
             id = existing.id,
             isDefault = existing.isDefault,
             enrollmentPort = existing.enrollmentPort,
-            secureApiPort = existing.secureApiPort,
+            secureApiPort = server.secureApiPort ?: existing.secureApiPort,
             certificateName = server.certificateName ?: existing.certificateName,
             certificatePassword = if (server.certificateName != null) server.certificatePassword else existing.certificatePassword,
             caCertificateName = server.caCertificateName ?: existing.caCertificateName,
@@ -473,8 +477,8 @@ class ServerManager(
             persistActive(replacement.id)
         }
         // The connection was built with the old settings: drop it and dial with the new ones,
-        // unless only the name changed.
-        if (replacement.copy(name = existing.name) != existing) {
+        // unless only the name or the Marti API port changed (the stream does not use that port).
+        if (replacement.copy(name = existing.name, secureApiPort = existing.secureApiPort) != existing) {
             disconnect(existing.id)
             reconcileConnections(_servers.value)
         }
