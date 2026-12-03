@@ -53,7 +53,7 @@ import soy.engindearing.omnitak.mobile.data.uas.Waypoint
 fun WaypointEditSheet(
     index: Int,
     waypoint: Waypoint,
-    cruiseHintMsl: Double,
+    cruiseHintMsl: Double?,
     onApply: (Waypoint) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -63,7 +63,9 @@ fun WaypointEditSheet(
     // Initialise sliders from the waypoint (0.0 means "use cruise" —
     // show cruise value as the starting position so the operator's
     // first drag goes from a sensible baseline).
-    val initialAlt = if (waypoint.altMslMeters > 0.0) waypoint.altMslMeters else cruiseHintMsl
+    // #280: with no hint (the cruise altitude cannot be worked out yet) it starts at 0, "use cruise",
+    // so Apply does not pin the waypoint to a height counted from sea level.
+    val initialAlt = if (waypoint.altMslMeters > 0.0) waypoint.altMslMeters else (cruiseHintMsl ?: 0.0)
     var altMsl by remember { mutableStateOf(initialAlt) }
     var altTyped by remember { mutableStateOf(altMsl.toInt().toString()) }
 

@@ -208,6 +208,9 @@ internal object LocStrings {
         // Map Overlays sheet
         "overlays.importReadError" to "Import failed: couldn't read “%s” — %s",
 
+        // UAS
+        "uas.noGpsFix" to "UAS has no GPS fix yet, wait for telemetry",
+
         // Servers screen
         "servers.delete.title" to "Delete “%s”?",
         "servers.delete.body" to "This removes the server and its enrollment (client certificate reference, CA pin). You may need admin credentials to enroll again.",
@@ -441,6 +444,9 @@ internal object LocStrings {
 
         // Map Overlays sheet
         "overlays.importReadError" to "匯入失敗：無法讀取「%s」— %s",
+
+        // UAS
+        "uas.noGpsFix" to "UAS 尚未取得 GPS 定位，請等待遙測資料",
 
         // Servers screen
         "servers.delete.title" to "刪除「%s」？",
