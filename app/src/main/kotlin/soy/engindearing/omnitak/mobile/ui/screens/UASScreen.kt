@@ -113,6 +113,38 @@ fun UASScreen(onDone: () -> Unit) {
     val failsafes by uas.failsafeParams.collectAsState()
     var failsafeSheetOpen by remember { mutableStateOf(false) }
 
+    // #287: Connect / Disconnect is pinned in the bottom bar. On a phone in landscape with
+    // the keyboard up that bar and the keyboard leave the form no height, so for as long as
+    // that is so the button is the last item of the scrolling form instead.
+    val actionJoinsForm = rememberActionJoinsForm()
+    val connectionAction: @Composable () -> Unit = {
+        if (!isConnected) {
+            Button(
+                onClick = {
+                    val port = portText.toIntOrNull() ?: 14550
+                    // Multi-drone: each connection registers
+                    // with a unique drone id derived from
+                    // host:port:callsign. Re-connecting same
+                    // (host,port,callsign) replaces the prior
+                    // session instead of creating a duplicate.
+                    val droneId = "${host.trim()}:$port/${callsign.trim()}"
+                    app.uasRegistry.connect(droneId, host.trim(), port, callsign.trim(), transport = transport)
+                },
+                enabled = host.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TacticalAccent,
+                    contentColor = TacticalBackground,
+                ),
+            ) { Text("Connect") }
+        } else {
+            OutlinedButton(
+                onClick = { app.uasRegistry.disconnectActive() },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Disconnect", color = HostileRed) }
+        }
+    }
+
     Scaffold(
         containerColor = TacticalBackground,
         topBar = {
@@ -131,38 +163,17 @@ fun UASScreen(onDone: () -> Unit) {
             )
         },
         bottomBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(TacticalBackground)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .imePadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-            ) {
-                if (!isConnected) {
-                    Button(
-                        onClick = {
-                            val port = portText.toIntOrNull() ?: 14550
-                            // Multi-drone: each connection registers
-                            // with a unique drone id derived from
-                            // host:port:callsign. Re-connecting same
-                            // (host,port,callsign) replaces the prior
-                            // session instead of creating a duplicate.
-                            val droneId = "${host.trim()}:$port/${callsign.trim()}"
-                            app.uasRegistry.connect(droneId, host.trim(), port, callsign.trim(), transport = transport)
-                        },
-                        enabled = host.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TacticalAccent,
-                            contentColor = TacticalBackground,
-                        ),
-                    ) { Text("Connect") }
-                } else {
-                    OutlinedButton(
-                        onClick = { app.uasRegistry.disconnectActive() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Disconnect", color = HostileRed) }
+            // #287: not while the keyboard is up in landscape, see actionJoinsForm.
+            if (!actionJoinsForm) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(TacticalBackground)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .imePadding()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                ) {
+                    connectionAction()
                 }
             }
         },
@@ -171,6 +182,7 @@ fun UASScreen(onDone: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner)
+                .formKeyboardInset(inner, actionJoinsForm)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -473,7 +485,7 @@ fun UASScreen(onDone: () -> Unit) {
                 }
             }
 
-            Spacer(modifier = Modifier.height(40.dp))
+            if (actionJoinsForm) connectionAction() else Spacer(modifier = Modifier.height(40.dp))
         }
     }
 }
