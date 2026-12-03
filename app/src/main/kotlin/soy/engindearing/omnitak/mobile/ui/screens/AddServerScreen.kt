@@ -176,6 +176,45 @@ fun AddServerScreen(onDone: () -> Unit) {
         if (nsd != null) TakNsdDiscovery(nsd).discover() else flowOf(emptyList())
     }.collectAsState(initial = emptyList())
 
+    // #287: where the Save Server button sits. See rememberActionJoinsForm.
+    val actionJoinsForm = rememberActionJoinsForm()
+    val saveAction: @Composable () -> Unit = {
+        Button(
+            onClick = {
+                if (!canSave) return@Button
+                manager.addOrReplaceServer(
+                    TAKServer(
+                        name = name.trim(),
+                        host = host,
+                        port = port!!,
+                        protocol = if (useTLS) {
+                            ConnectionProtocol.TLS.wire
+                        } else {
+                            ConnectionProtocol.TCP.wire
+                        },
+                        useTLS = useTLS,
+                        username = username.takeIf { it.isNotBlank() },
+                        password = password.takeIf { it.isNotEmpty() },
+                        certificateName = certName.takeIf { useTLS },
+                        certificatePassword = certPassword.takeIf {
+                            useTLS && certName != null && it.isNotEmpty()
+                        },
+                        caCertificateName = caName.takeIf { useTLS },
+                    ),
+                )
+                onDone()
+            },
+            enabled = canSave && !caChecking,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = TacticalAccent,
+                contentColor = TacticalBackground,
+            ),
+        ) {
+            Text("Save Server")
+        }
+    }
+
     Scaffold(
         containerColor = TacticalBackground,
         topBar = {
@@ -199,48 +238,20 @@ fun AddServerScreen(onDone: () -> Unit) {
         // (closed-test, May 2026) couldn't find it under the floating
         // bottom nav. windowInsetsPadding keeps it clear of the gesture
         // nav; imePadding lifts it above the soft keyboard.
+        // #287: except on a phone in landscape with the keyboard up, where
+        // this bar and the keyboard leave the form no height. Then the
+        // button is the last item of the scrolling form (actionJoinsForm).
         bottomBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(TacticalBackground)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .imePadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-            ) {
-                Button(
-                    onClick = {
-                        if (!canSave) return@Button
-                        manager.addOrReplaceServer(
-                            TAKServer(
-                                name = name.trim(),
-                                host = host,
-                                port = port!!,
-                                protocol = if (useTLS) {
-                                    ConnectionProtocol.TLS.wire
-                                } else {
-                                    ConnectionProtocol.TCP.wire
-                                },
-                                useTLS = useTLS,
-                                username = username.takeIf { it.isNotBlank() },
-                                password = password.takeIf { it.isNotEmpty() },
-                                certificateName = certName.takeIf { useTLS },
-                                certificatePassword = certPassword.takeIf {
-                                    useTLS && certName != null && it.isNotEmpty()
-                                },
-                                caCertificateName = caName.takeIf { useTLS },
-                            ),
-                        )
-                        onDone()
-                    },
-                    enabled = canSave && !caChecking,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = TacticalAccent,
-                        contentColor = TacticalBackground,
-                    ),
+            if (!actionJoinsForm) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(TacticalBackground)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .imePadding()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
                 ) {
-                    Text("Save Server")
+                    saveAction()
                 }
             }
         },
@@ -256,7 +267,10 @@ fun AddServerScreen(onDone: () -> Unit) {
                 // ~2x the keyboard height at the bottom of the scroll
                 // viewport and pushing the focused field into the dead zone.
                 // `inner` is the single source of truth — no second imePadding.
+                // (#287: with no bottom bar, the Column takes the keyboard
+                // inset itself, and `inner` is declared consumed first.)
                 .padding(inner)
+                .formKeyboardInset(inner, actionJoinsForm)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -582,7 +596,8 @@ fun AddServerScreen(onDone: () -> Unit) {
             // Tail spacer so the last field clears the sticky Save bar
             // when the keyboard is up. The bottomBar already adds its
             // own padding above the gesture nav inset.
-            Spacer(Modifier.height(8.dp))
+            // #287: with the keyboard up in landscape the Save button is here instead.
+            if (actionJoinsForm) saveAction() else Spacer(Modifier.height(8.dp))
         }
     }
 }
