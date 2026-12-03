@@ -188,7 +188,7 @@ class ServerManagerAddOrReplaceTest {
     }
 
     @Test
-    fun `the ports and the default flag the screen does not ask for stay`() = runTest {
+    fun `the enrollment port, a Marti API port left empty and the default flag stay`() = runTest {
         val manager = makeManager(FakeServerStore(), this)
         advanceUntilIdle()
         manager.addServer(server(name = "Enrolled").copy(enrollmentPort = 9446, secureApiPort = 9443, isDefault = true))
@@ -201,6 +201,64 @@ class ServerManagerAddOrReplaceTest {
         assertEquals(9446, replaced.enrollmentPort)
         assertEquals(9443, replaced.secureApiPort)
         assertTrue(replaced.isDefault)
+    }
+
+    @Test
+    fun `a Marti API port typed in the form replaces the entry's`() = runTest {
+        val manager = makeManager(FakeServerStore(), this)
+        advanceUntilIdle()
+        manager.addServer(server(name = "Enrolled").copy(secureApiPort = 9443))
+        advanceUntilIdle()
+
+        manager.addOrReplaceServer(server(name = "Enrolled").copy(secureApiPort = 8444))
+        advanceUntilIdle()
+
+        assertEquals(8444, manager.servers.value.single().secureApiPort)
+    }
+
+    @Test
+    fun `a Marti API port typed for an entry that had none is set, and an empty field never clears one`() = runTest {
+        val manager = makeManager(FakeServerStore(), this)
+        advanceUntilIdle()
+        manager.addServer(server(name = "Plain"))
+        advanceUntilIdle()
+        assertNull(manager.servers.value.single().secureApiPort)
+
+        manager.addOrReplaceServer(server(name = "Plain").copy(secureApiPort = 9443))
+        advanceUntilIdle()
+        assertEquals(9443, manager.servers.value.single().secureApiPort)
+
+        manager.addOrReplaceServer(server(name = "Plain again"))
+        advanceUntilIdle()
+        assertEquals("an empty field keeps what the entry had", 9443, manager.servers.value.single().secureApiPort)
+    }
+
+    @Test
+    fun `a new Marti API port alone leaves the live stream running`() = runTest {
+        val manager = makeManager(FakeServerStore(), this)
+        advanceUntilIdle()
+        val first = manager.addServer(server(name = "Streaming"))
+        advanceUntilIdle()
+        assertNotNull("dialed once", manager.serverStates.value[first.id])
+
+        manager.addOrReplaceServer(server(name = "Streaming").copy(secureApiPort = 9443))
+
+        // The REST port is read when a REST client is built; the CoT stream does not use it, so it is not
+        // dropped (a redial would remove the state entry at once, as in the test of a replaced connection).
+        assertNotNull("not dropped", manager.serverStates.value[first.id])
+        advanceUntilIdle()
+        assertEquals(9443, manager.servers.value.single().secureApiPort)
+    }
+
+    @Test
+    fun `a server added with a Marti API port is saved with it`() = runTest {
+        val manager = makeManager(FakeServerStore(), this)
+        advanceUntilIdle()
+
+        manager.addOrReplaceServer(server(name = "Remapped").copy(secureApiPort = 9443))
+        advanceUntilIdle()
+
+        assertEquals(9443, manager.servers.value.single().secureApiPort)
     }
 
     @Test

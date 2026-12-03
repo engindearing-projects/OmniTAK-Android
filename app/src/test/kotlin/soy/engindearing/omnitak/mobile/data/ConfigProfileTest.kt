@@ -340,4 +340,146 @@ class ConfigProfileTest {
         }
         // If Uri.parse throws on JVM (stubs), we skip this particular assertion.
     }
+
+    // ── #199: the Marti API port of a server ────────────────────────────────
+
+    private fun profileOf(vararg servers: ProfileServer) = ConfigProfile(
+        id = "p1",
+        name = "Port test",
+        servers = servers.toList(),
+    )
+
+    private fun hq(secureApiPort: Int? = null) = ProfileServer(
+        id = "s1",
+        name = "HQ",
+        host = "hq.example.org",
+        port = 8089,
+        protocol = "tls",
+        useTLS = true,
+        secureApiPort = secureApiPort,
+    )
+
+    @Test
+    fun profileServerWithAMartiApiPortRoundTrips() {
+        val encoded = json.encodeToString(ConfigProfile.serializer(), profileOf(hq(secureApiPort = 9443)))
+        val decoded = json.decodeFromString(ConfigProfile.serializer(), encoded)
+
+        assertEquals(9443, decoded.servers.single().secureApiPort)
+    }
+
+    @Test
+    fun profileServerWithoutAMartiApiPortRoundTripsWithNone() {
+        val encoded = json.encodeToString(ConfigProfile.serializer(), profileOf(hq()))
+        val decoded = json.decodeFromString(ConfigProfile.serializer(), encoded)
+
+        assertNull(decoded.servers.single().secureApiPort)
+    }
+
+    @Test
+    fun theMartiApiPortIsWrittenOnlyWhenItIsSet() {
+        // Even with the encoder set to write defaults, which both the store and the QR codec do: a server
+        // with no port is written exactly as it was before the field existed, so existing QR payloads
+        // do not change.
+        val noPort = json.encodeToString(ProfileServer.serializer(), hq())
+        assertEquals(
+            """{"id":"s1","name":"HQ","host":"hq.example.org","port":8089,"protocol":"tls","useTLS":true,"allowUntrustedTls":false}""",
+            noPort,
+        )
+        assertFalse(noPort.contains("secureApiPort"))
+
+        val withPort = json.encodeToString(ProfileServer.serializer(), hq(secureApiPort = 9443))
+        assertTrue(withPort, withPort.contains(""""secureApiPort":9443"""))
+    }
+
+    @Test
+    fun aPortOfEightFourFourThreeThatWasSetIsKept() {
+        // Set is not the same as different from the default: the person said it.
+        val encoded = json.encodeToString(ProfileServer.serializer(), hq(secureApiPort = 8443))
+        assertTrue(encoded, encoded.contains(""""secureApiPort":8443"""))
+    }
+
+    @Test
+    fun aProfileMadeBeforeThePortExistedReadsWithNone() {
+        // The server entry as a build without the field wrote it and as an old QR carries it.
+        val raw = """
+            {
+              "id": "old",
+              "name": "Old profile",
+              "servers": [
+                {"id":"s1","name":"HQ","host":"hq.example.org","port":8089,"protocol":"tls","useTLS":true,"allowUntrustedTls":false}
+              ]
+            }
+        """.trimIndent()
+        val decoded = json.decodeFromString(ConfigProfile.serializer(), raw)
+
+        val server = decoded.servers.single()
+        assertEquals("hq.example.org", server.host)
+        assertNull(server.secureApiPort)
+        assertNull(ProfileServer.toServer(server).secureApiPort)
+    }
+
+    @Test
+    fun aProfileFromANewerBuildWithTheKeyReadsInAnOlderOneThatIgnoresIt() {
+        // ignoreUnknownKeys keeps the older reading working: the same server entry, field and all.
+        val raw = """{"id":"s1","name":"HQ","host":"h","port":8089,"protocol":"tls","useTLS":true,"secureApiPort":9443,"nextYear":1}"""
+        val decoded = json.decodeFromString(ProfileServer.serializer(), raw)
+        assertEquals(9443, decoded.secureApiPort)
+    }
+
+    @Test
+    fun theServerSnapshotCarriesThePort() {
+        val live = TAKServer(
+            id = "abc", name = "Remapped", host = "tak.example.com", port = 8089, protocol = "tls", useTLS = true,
+            username = "operator", password = "hunter2", secureApiPort = 9443,
+        )
+        val snapshot = ProfileServer.fromServer(live)
+
+        assertEquals(9443, snapshot.secureApiPort)
+        assertNull(ProfileServer.fromServer(live.copy(secureApiPort = null)).secureApiPort)
+    }
+
+    @Test
+    fun anImportedServerGetsThePortTheProfileCarried() {
+        val imported = ProfileServer.toServer(hq(secureApiPort = 9443))
+
+        assertEquals(9443, imported.secureApiPort)
+        assertNull(ProfileServer.toServer(hq()).secureApiPort)
+    }
+
+    @Test
+    fun aPortThatIsNotAPortIsNotImported() {
+        // A hand-made payload: left out, so the server uses 8443 instead of dialing it as written.
+        for (bad in listOf(0, -1, 65536, 99999)) {
+            assertNull("$bad", ProfileServer.toServer(hq(secureApiPort = bad)).secureApiPort)
+        }
+        assertEquals(1, ProfileServer.toServer(hq(secureApiPort = 1)).secureApiPort)
+        assertEquals(65535, ProfileServer.toServer(hq(secureApiPort = 65535)).secureApiPort)
+    }
+
+    @Test
+    fun theQrPayloadCarriesThePortAndOnlyWhenItIsSet() {
+        val profile = profileOf(hq(secureApiPort = 9443), hq().copy(id = "s2", name = "Plain", host = "plain.example.org"))
+
+        val decoded = ProfileQrCodec.decode(ProfileQrCodec.encode(profile))
+
+        assertNotNull(decoded)
+        assertEquals(listOf<Int?>(9443, null), decoded!!.servers.map { it.secureApiPort })
+    }
+
+    @Test
+    fun theQrPayloadHasNoPortKeyWhenNoServerHasAPort() {
+        // The JSON inside the QR (gzip, then base64), read back: a profile whose servers have no port is the
+        // payload it always was, so no scanned code changes and none grows.
+        val noPorts = profileOf(hq(), hq().copy(id = "s2"), hq().copy(id = "s3"))
+        assertFalse(qrJson(noPorts).contains("secureApiPort"))
+
+        val onePort = profileOf(hq(), hq(secureApiPort = 9443).copy(id = "s2"))
+        assertTrue(qrJson(onePort).contains(""""secureApiPort":9443"""))
+    }
+
+    private fun qrJson(profile: ConfigProfile): String {
+        val payload = ProfileQrCodec.encode(profile).substringAfter("d=")
+        val gzipped = Base64.getUrlDecoder().decode(payload)
+        return java.util.zip.GZIPInputStream(gzipped.inputStream()).use { String(it.readBytes(), Charsets.UTF_8) }
+    }
 }
