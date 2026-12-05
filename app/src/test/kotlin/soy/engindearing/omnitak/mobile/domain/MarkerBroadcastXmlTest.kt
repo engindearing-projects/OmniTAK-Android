@@ -1,9 +1,12 @@
 package soy.engindearing.omnitak.mobile.domain
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import soy.engindearing.omnitak.mobile.data.CoTEvent
+import java.time.Duration
+import java.time.Instant
 
 /**
  * Dropped/edited markers must broadcast to the TAK server (audit:
@@ -65,5 +68,46 @@ class MarkerBroadcastXmlTest {
     @Test fun marker_broadcast_xml_omits_empty_remarks() {
         val xml = CotBuilders.rebuildEvent(markerEvent(remarks = ""), destUids = emptyList())
         assertFalse("empty remarks should be omitted in:\n$xml", xml.contains("<remarks>"))
+    }
+
+    // ── stale time: how long teammates keep the marker ─────────────────────
+
+    /** Seconds between the frame's `time` and `stale` attributes. */
+    private fun staleAfterSeconds(xml: String): Long {
+        fun attr(name: String) = Regex(""" $name="([^"]+)"""").find(xml)?.groupValues?.get(1)
+            ?: throw AssertionError("no $name attribute in:\n$xml")
+        return Duration.between(Instant.parse(attr("time")), Instant.parse(attr("stale"))).seconds
+    }
+
+    @Test fun a_dropped_marker_stays_on_teammates_maps_for_an_hour() {
+        // What MapScreen's marker sheet, quick drop and FEMA palette send. With the
+        // two-minute default the marker went stale two minutes after the drop, and
+        // teammates' clients took it off their maps.
+        val xml = CotBuilders.rebuildEvent(
+            markerEvent(),
+            destUids = emptyList(),
+            staleSecondsIfUnset = CotBuilders.MARKER_STALE_SECONDS,
+        )
+        assertEquals(3_600.0, staleAfterSeconds(xml).toDouble(), 2.0)
+    }
+
+    @Test fun an_event_without_a_marker_stale_keeps_the_two_minute_default() {
+        // A position report the mesh relay forwards has no stale of its own: two
+        // minutes, so a teammate who goes quiet does not look live for an hour.
+        val xml = CotBuilders.rebuildEvent(markerEvent(), destUids = emptyList())
+        assertEquals(120.0, staleAfterSeconds(xml).toDouble(), 2.0)
+    }
+
+    @Test fun an_event_that_carries_its_own_stale_keeps_it() {
+        val event = markerEvent().copy(
+            timeIso = "2026-12-03T08:00:00Z",
+            staleIso = "2026-12-04T08:00:00Z",
+        )
+        val xml = CotBuilders.rebuildEvent(
+            event,
+            destUids = emptyList(),
+            staleSecondsIfUnset = CotBuilders.MARKER_STALE_SECONDS,
+        )
+        assertEquals(86_400L, staleAfterSeconds(xml))
     }
 }
