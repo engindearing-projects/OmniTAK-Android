@@ -192,8 +192,8 @@ object DeepLinkImport {
     /**
      * An optional `tiles=` from an enrollment link: the basemap's XYZ tile template
      * (`https://host/{z}/{x}/{y}.png`, the same form the Custom basemap field takes). Only an
-     * https template with `{z}`, `{x}` and `{y}` is taken (after the usual `${z}` / `{$z}`
-     * variants are normalised); anything else is ignored and the basemap is left as it is.
+     * https template with a host and `{z}`, `{x}` and `{y}` is taken (after the usual `${z}` /
+     * `{$z}` variants are normalised); anything else is ignored and the basemap is left as it is.
      *
      * `internal` so it can be unit-tested without Robolectric.
      */
@@ -202,6 +202,9 @@ object DeepLinkImport {
         if (url.isEmpty() || url.length > MAX_TILE_URL || url.any { it.isISOControl() || it.isWhitespace() }) return null
         if (!url.startsWith("https://", ignoreCase = true) || url.length <= "https://".length) return null
         if (listOf("{z}", "{x}", "{y}").any { it !in url }) return null
+        // No host to ask (`https:///{z}/{x}/{y}`, a port that isn't one): not a single tile could load,
+        // so taking it would only swap a working basemap for a blank one.
+        if (tileHost(url) == null) return null
         return url
     }
 

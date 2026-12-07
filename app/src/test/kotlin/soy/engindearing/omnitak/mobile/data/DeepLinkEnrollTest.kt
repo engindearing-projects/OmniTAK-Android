@@ -183,6 +183,20 @@ class DeepLinkEnrollTest {
         assertNull(DeepLinkImport.sanitizeTileUrl("https://t.example/" + "a".repeat(1100) + "/{z}/{x}/{y}"))
     }
 
+    /** A template with no host to ask can't load a single tile: taking it would only blank the map. */
+    @Test
+    fun sanitizeTileUrl_refusesATemplateWithNoHost() {
+        assertNull(DeepLinkImport.sanitizeTileUrl("https:///{z}/{x}/{y}.png"))
+        assertNull(DeepLinkImport.sanitizeTileUrl("https://:8443/{z}/{x}/{y}.png"))
+        assertNull(DeepLinkImport.sanitizeTileUrl("https://user@/{z}/{x}/{y}.png"))
+        assertNull(DeepLinkImport.sanitizeTileUrl("https://maps.example:port/{z}/{x}/{y}.png"))
+        // A template with a host and a real port still passes.
+        assertEquals(
+            "https://maps.example:8451/{z}/{x}/{y}.png",
+            DeepLinkImport.sanitizeTileUrl("https://maps.example:8451/{z}/{x}/{y}.png"),
+        )
+    }
+
     @Test
     fun parseEnrollLink_readsOptionalTiles() {
         val uri = parsed(
