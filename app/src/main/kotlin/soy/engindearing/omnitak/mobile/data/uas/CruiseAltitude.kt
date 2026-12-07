@@ -22,4 +22,16 @@ data class CruiseAltitude(
         AltFrame.MSL -> meters
         AltFrame.AGL -> homeAltMsl + meters
     }
+
+    /**
+     * [toMsl] for a vehicle that may not have reported its altitude yet (#280). An MSL altitude
+     * needs no reference. An AGL one is counted from the vehicle's own altitude above sea level,
+     * so with none ([homeAltMsl] null) there is no honest number and this is null: "80 m AGL"
+     * must not become 80 m above sea level, which at a site above sea level is under the ground.
+     * A reported altitude of 0.0 is a real one (a vehicle at sea level), not a missing one.
+     */
+    fun toMslOrNull(homeAltMsl: Double?): Double? = when (frame) {
+        AltFrame.MSL -> meters
+        AltFrame.AGL -> homeAltMsl?.let { it + meters }
+    }
 }

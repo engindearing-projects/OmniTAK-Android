@@ -19,6 +19,13 @@ import java.time.format.DateTimeFormatter
  */
 object CotXml {
 
+    /**
+     * CoT's marker for a height or an error that is not known: 9999999 metres, in `hae`, `ce`
+     * and `le`. A client draws a point with this `hae` as having no altitude, where 0 would be
+     * sea level.
+     */
+    const val UNKNOWN_METERS = 9_999_999.0
+
     /** Whole-second UTC — `2026-06-09T18:01:02Z`. */
     private val ISO_SECONDS: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneOffset.UTC)
@@ -66,8 +73,8 @@ object CotXml {
         lat: Double,
         lon: Double,
         hae: Double = 0.0,
-        ce: Double = 9_999_999.0,
-        le: Double = 9_999_999.0,
+        ce: Double = UNKNOWN_METERS,
+        le: Double = UNKNOWN_METERS,
         timeIso: String? = null,
         startIso: String? = timeIso,
         staleIso: String? = timeIso,

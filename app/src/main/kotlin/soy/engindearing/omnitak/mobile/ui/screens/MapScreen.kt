@@ -427,6 +427,15 @@ fun MapScreen(
         scope.launch { snackbar.showSnackbar(msg, withDismissAction = true) }
     }
 
+    // #280: upload, rehearsal, survey, circle and orbit count the cruise altitude from the vehicle's altitude above
+    // sea level, which it has not reported until its first position arrives. They refuse until then (the manager
+    // sends nothing), and this says so rather than announcing a command that did not go out.
+    fun cruiseAltitudeReady(): Boolean {
+        if (uas.cruiseMslOrNull() != null) return true
+        toast(Loc.t("uas.noGpsFix"))
+        return false
+    }
+
     // The Cesium globe renders only contacts + self — measurement,
     // drawings and lasso projection live on the MapLibre engine.
     // Activating one of those tools while the globe is up auto-drops to 2D
@@ -1094,9 +1103,9 @@ fun MapScreen(
         )
         editingWaypointIndex?.let { idx ->
             mission.waypoints.getOrNull(idx)?.let { wp ->
-                val homeMsl = droneState.altMslMeters ?: 0.0
                 val cruise = uas.cruiseAlt.value
-                val cruiseMsl = cruise.toMsl(homeMsl)
+                // #280: no hint, rather than one counted from sea level, until the vehicle has reported an altitude.
+                val cruiseMsl = cruise.toMslOrNull(droneState.altMslMeters)
                 soy.engindearing.omnitak.mobile.ui.components.WaypointEditSheet(
                     index = idx,
                     waypoint = wp,
@@ -1290,16 +1299,18 @@ fun MapScreen(
                     missionMode = missionMode,
                     mission = mission,
                     onUploadAndStart = {
-                        scope.launch { uas.uploadAndStartMission() }
+                        if (cruiseAltitudeReady()) scope.launch { uas.uploadAndStartMission() }
                     },
                     onUndo = { uas.missionStore.undoWaypoint() },
                     onCancel = { uas.cancelMission() },
                     onExitMissionMode = { missionMode = false },
                     onRehearse = {
-                        rehearsalRunning = true
-                        scope.launch {
-                            rehearsalResult = uas.rehearseCurrentMission()
-                            rehearsalRunning = false
+                        if (cruiseAltitudeReady()) {
+                            rehearsalRunning = true
+                            scope.launch {
+                                rehearsalResult = uas.rehearseCurrentMission()
+                                rehearsalRunning = false
+                            }
                         }
                     },
                 )
@@ -1313,13 +1324,17 @@ fun MapScreen(
                 running = rehearsalRunning,
                 onUploadAnyway = {
                     rehearsalResult = null
-                    scope.launch { uas.uploadAndStartMission() }
-                    toast("Mission uploading (rehearsal warning overridden)")
+                    if (cruiseAltitudeReady()) {
+                        scope.launch { uas.uploadAndStartMission() }
+                        toast("Mission uploading (rehearsal warning overridden)")
+                    }
                 },
                 onUploadAndStart = {
                     rehearsalResult = null
-                    scope.launch { uas.uploadAndStartMission() }
-                    toast("Mission uploading")
+                    if (cruiseAltitudeReady()) {
+                        scope.launch { uas.uploadAndStartMission() }
+                        toast("Mission uploading")
+                    }
                 },
                 onDismiss = { rehearsalResult = null },
             )
@@ -1987,7 +2002,7 @@ fun MapScreen(
                                 is soy.engindearing.omnitak.mobile.domain.UASManager.FlyHereResult.OutsideGeofence ->
                                     "BLOCKED: ${result.distanceFromHome.toInt()} m from home — exceeds ${result.maxAllowed} m geofence"
                                 soy.engindearing.omnitak.mobile.domain.UASManager.FlyHereResult.NoGpsFix ->
-                                    "UAS has no GPS fix yet — wait for telemetry"
+                                    Loc.t("uas.noGpsFix")
                                 soy.engindearing.omnitak.mobile.domain.UASManager.FlyHereResult.NotConnected ->
                                     "UAS link down — reconnect first"
                             }
@@ -2001,7 +2016,7 @@ fun MapScreen(
                         missionMode = true
                         toast("WP${mission.waypoints.size + 1} dropped — tap more or hit Upload")
                     }
-                    "uas_orbit" -> if (ll != null) {
+                    "uas_orbit" -> if (ll != null && cruiseAltitudeReady()) {
                         // MAV_CMD_DO_ORBIT at cruise altitude, default 50 m radius.
                         // Fast-follow: radius slider on the orbit action.
                         scope.launch { uas.orbitPoint(ll.latitude, ll.longitude) }
@@ -2011,7 +2026,7 @@ fun MapScreen(
                                 " @ 50 m radius"
                         )
                     }
-                    "uas_circle" -> if (ll != null) {
+                    "uas_circle" -> if (ll != null && cruiseAltitudeReady()) {
                         // Persistent circle as a real mission upload —
                         // survives mode changes / link blips.
                         scope.launch {
@@ -2019,7 +2034,7 @@ fun MapScreen(
                         }
                         toast("Circle mission uploading — 12 pts @ 50 m radius")
                     }
-                    "uas_survey" -> if (ll != null) {
+                    "uas_survey" -> if (ll != null && cruiseAltitudeReady()) {
                         // Lawnmower over a 200 m × 200 m box centred on the
                         // tapped point. Fast-follow: box-size slider.
                         scope.launch {

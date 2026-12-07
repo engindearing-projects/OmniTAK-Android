@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import soy.engindearing.omnitak.mobile.data.CotXml
 import soy.engindearing.omnitak.mobile.data.SelfFix
 import soy.engindearing.omnitak.mobile.data.uas.AltFrame
 import soy.engindearing.omnitak.mobile.data.uas.CruiseAltitude
@@ -84,6 +85,28 @@ class UASManager(
 
     fun setCruiseAltitude(meters: Double, frame: AltFrame) {
         _cruiseAlt.value = CruiseAltitude(meters.coerceIn(0.0, 10_000.0), frame)
+    }
+
+    /**
+     * The operator's cruise altitude as an MSL altitude, or null when it cannot be worked out (#280).
+     *
+     * The cruise altitude is above the vehicle (AGL) by default, so it is counted from the vehicle's
+     * own altitude above sea level; until the vehicle has reported one there is no honest number.
+     * Upload, rehearsal, survey, circle and orbit used to count from 0 m MSL in that case, which put
+     * the commanded height under the ground at any site above sea level. They refuse instead, the
+     * way [flyTo] does. A cruise altitude given in MSL needs no reference and always resolves.
+     */
+    fun cruiseMslOrNull(): Double? = _cruiseAlt.value.toMslOrNull(state.value.altMslMeters)
+
+    /**
+     * #280 - how a command that flies at the cruise altitude was received.
+     */
+    sealed interface CruiseCommandResult {
+        /** Not refused: the command went out. For a mission upload that means it ran; the mission's phase says how it ended. */
+        object Sent : CruiseCommandResult
+
+        /** Refused, nothing was sent: the vehicle has not reported its altitude yet (see [cruiseMslOrNull]). The same refusal as [FlyHereResult.NoGpsFix]. */
+        object NoGpsFix : CruiseCommandResult
     }
 
     /** Result of a flyTo attempt. Sealed so the caller can render the
@@ -674,24 +697,27 @@ class UASManager(
      *
      * The [MissionStore.state] drives the UI (banner phase, current leg
      * highlight), so we update the store at each protocol stage rather
-     * than returning a status.
+     * than returning a status. What is returned is only whether it was
+     * refused for want of an altitude (#280): [CruiseCommandResult.NoGpsFix],
+     * with nothing sent and the draft left as it was, a draft that can be
+     * uploaded once the vehicle has reported one.
      */
-    suspend fun uploadAndStartMission(autoStart: Boolean = true) {
+    suspend fun uploadAndStartMission(autoStart: Boolean = true): CruiseCommandResult {
         val draft = missionStore.state.value
-        if (draft.waypoints.isEmpty()) return
-        missionStore.setPhase(MissionPhase.UPLOADING)
+        if (draft.waypoints.isEmpty()) return CruiseCommandResult.Sent
+        // #280: before the phase changes, so a refusal leaves a draft the Upload button still takes.
         // Default mission altitude: operator's cruise altitude (the
         // chip + sheet up top). Per-waypoint altitude override is a
         // fast-follow (#54 in the backlog).
-        val homeMsl = state.value.altMslMeters ?: 0.0
-        val targetMsl = _cruiseAlt.value.toMsl(homeMsl)
+        val targetMsl = cruiseMslOrNull() ?: return CruiseCommandResult.NoGpsFix
+        missionStore.setPhase(MissionPhase.UPLOADING)
         val waypoints = draft.waypoints.map {
             if (it.altMslMeters == 0.0) it.copy(altMslMeters = targetMsl) else it
         }
         val accepted = mavlink.uploadMission(waypoints)
         if (!accepted) {
             missionStore.setPhase(MissionPhase.FAILED, "drone rejected mission upload")
-            return
+            return CruiseCommandResult.Sent
         }
         missionStore.setPhase(MissionPhase.UPLOADED)
         if (autoStart) {
@@ -711,6 +737,7 @@ class UASManager(
             mavlink.sendCommand(MavCmd.MAV_CMD_MISSION_START)
             missionStore.setPhase(MissionPhase.STARTED)
         }
+        return CruiseCommandResult.Sent
     }
 
     /** Cancel a draft / uploaded mission. Doesn't tell the drone — RTL
@@ -728,11 +755,15 @@ class UASManager(
      *
      * Fills in cruise altitude for any zero-altitude waypoints so the
      * rehearsal matches what would actually be uploaded.
+     *
+     * Null when that cannot be worked out because the vehicle has not
+     * reported its altitude (#280, see [cruiseMslOrNull]): a rehearsal
+     * counted from sea level would judge the clearance of a flight that
+     * will not be flown. No terrain is fetched then.
      */
-    suspend fun rehearseCurrentMission(): MissionRehearsal.Result {
+    suspend fun rehearseCurrentMission(): MissionRehearsal.Result? {
         val draft = missionStore.state.value.waypoints
-        val homeMsl = state.value.altMslMeters ?: 0.0
-        val cruiseMsl = _cruiseAlt.value.toMsl(homeMsl)
+        val cruiseMsl = cruiseMslOrNull() ?: return null
         val resolved = draft.map {
             if (it.altMslMeters == 0.0) it.copy(altMslMeters = cruiseMsl) else it
         }
@@ -912,10 +943,11 @@ class UASManager(
         centerLon: Double,
         boxMeters: Double = 200.0,
         lineSpacingMeters: Double = 30.0,
-    ) {
+    ): CruiseCommandResult {
+        // #280: refused before the operator's draft is replaced by the survey.
+        val cruiseMsl = cruiseMslOrNull() ?: return CruiseCommandResult.NoGpsFix
         val metersPerDegLat = 111_320.0
         val metersPerDegLon = 111_320.0 * kotlin.math.cos(Math.toRadians(centerLat))
-        val cruiseMsl = _cruiseAlt.value.toMsl(state.value.altMslMeters ?: 0.0)
         val half = boxMeters / 2.0
         val numLines = (boxMeters / lineSpacingMeters).toInt().coerceAtLeast(2) + 1
         val wps = mutableListOf<soy.engindearing.omnitak.mobile.data.uas.Waypoint>()
@@ -934,8 +966,9 @@ class UASManager(
         }
         missionStore.clear()
         wps.forEach { missionStore.addWaypoint(it.latDeg, it.lonDeg, it.altMslMeters) }
-        uploadAndStartMission(autoStart = true)
+        val result = uploadAndStartMission(autoStart = true)
         Log.i(TAG, "Survey mission: ${wps.size} pts, ${numLines} lines, box=${boxMeters}m spacing=${lineSpacingMeters}m")
+        return result
     }
 
     /**
@@ -950,11 +983,12 @@ class UASManager(
         centerLon: Double,
         radiusMeters: Float = 50f,
         points: Int = 12,
-    ) {
+    ): CruiseCommandResult {
+        // #280: refused before the operator's draft is replaced by the circle.
+        val cruiseMsl = cruiseMslOrNull() ?: return CruiseCommandResult.NoGpsFix
         val safePoints = points.coerceIn(3, 36)
         val metersPerDegLat = 111_320.0
         val metersPerDegLon = 111_320.0 * kotlin.math.cos(Math.toRadians(centerLat))
-        val cruiseMsl = _cruiseAlt.value.toMsl(state.value.altMslMeters ?: 0.0)
         val wps = (0 until safePoints).map { i ->
             val theta = 2.0 * Math.PI * i / safePoints
             val north = radiusMeters * kotlin.math.cos(theta)
@@ -973,14 +1007,14 @@ class UASManager(
         // Replace any draft mission.
         missionStore.clear()
         wps.forEach { missionStore.addWaypoint(it.latDeg, it.lonDeg, it.altMslMeters) }
-        uploadAndStartMission(autoStart = true)
+        val result = uploadAndStartMission(autoStart = true)
         Log.i(TAG, "Circle mission: $safePoints pts radius=${radiusMeters}m alt=${cruiseMsl.toInt()}m MSL")
+        return result
     }
 
-    suspend fun orbitPoint(latDeg: Double, lonDeg: Double, radiusMeters: Float = 50f) {
-        val cruise = _cruiseAlt.value
-        val homeMsl = state.value.altMslMeters ?: 0.0
-        val altMsl = cruise.toMsl(homeMsl)
+    suspend fun orbitPoint(latDeg: Double, lonDeg: Double, radiusMeters: Float = 50f): CruiseCommandResult {
+        // #280: nothing is sent while the cruise altitude cannot be worked out.
+        val altMsl = cruiseMslOrNull() ?: return CruiseCommandResult.NoGpsFix
         mavlink.sendCommand(
             MavCmd.MAV_CMD_DO_ORBIT,
             p1 = radiusMeters,
@@ -990,6 +1024,7 @@ class UASManager(
             p6 = lonDeg.toFloat(),
             p7 = altMsl.toFloat(),
         )
+        return CruiseCommandResult.Sent
     }
 
     // ---------------------------------------------------- camera + gimbal
@@ -1054,26 +1089,31 @@ class UASManager(
             val st = state.value
             val now = System.currentTimeMillis()
             if (st.hasFix() && now - lastSent >= 1_000) {
-                runCatching {
-                    sendCoT(
-                        CotBuilders.buildUasPliEvent(
-                            uid = droneUid,
-                            callsign = droneCallsign,
-                            latDeg = st.latDeg!!,
-                            lonDeg = st.lonDeg!!,
-                            haeMeters = st.altMslMeters ?: 0.0,
-                            headingDeg = st.headingDeg,
-                            groundSpeedMps = st.groundSpeedMps,
-                            operatorUid = operatorUid,
-                            vehicleClass = st.vehicleClass,
-                        )
-                    )
-                }.onFailure { Log.w(TAG, "CoT pump send failed: ${it.message}") }
+                runCatching { sendCoT(pliEvent(st)) }
+                    .onFailure { Log.w(TAG, "CoT pump send failed: ${it.message}") }
                 lastSent = now
             }
             delay(250)
         }
     }
+
+    /**
+     * The PLI event for the vehicle at [st], which has a position. Its height is the vehicle's MSL
+     * altitude, or CoT's "unknown" marker ([CotXml.UNKNOWN_METERS]) until it has reported one: it
+     * was 0, which a TAK client draws as sea level (#280). A reported 0 is still sea level.
+     */
+    internal fun pliEvent(st: DroneState): String =
+        CotBuilders.buildUasPliEvent(
+            uid = droneUid,
+            callsign = droneCallsign,
+            latDeg = st.latDeg!!,
+            lonDeg = st.lonDeg!!,
+            haeMeters = st.altMslMeters ?: CotXml.UNKNOWN_METERS,
+            headingDeg = st.headingDeg,
+            groundSpeedMps = st.groundSpeedMps,
+            operatorUid = operatorUid,
+            vehicleClass = st.vehicleClass,
+        )
 
     companion object {
         private const val TAG = "UASManager"

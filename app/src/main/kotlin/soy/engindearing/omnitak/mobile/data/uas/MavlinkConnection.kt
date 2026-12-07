@@ -80,8 +80,12 @@ import java.net.Socket
  *
  * Threading: socket reads block; we keep them on Dispatchers.IO. State
  * updates flow into the [MutableStateFlow] which UI collects on Main.
+ *
+ * Open, with the three senders open, so a unit test can stand in for the
+ * link and record what the manager puts on it (as [TerrainSampler] is open
+ * for a test double of the tile feed).
  */
-class MavlinkConnection {
+open class MavlinkConnection {
 
     enum class Transport { UDP, TCP }
 
@@ -211,7 +215,7 @@ class MavlinkConnection {
      * [DroneState.recentStatusText] for now — fast-follow: dedicated
      * ack StateFlow).
      */
-    suspend fun sendCommand(
+    open suspend fun sendCommand(
         command: MavCmd,
         p1: Float = 0f, p2: Float = 0f, p3: Float = 0f, p4: Float = 0f,
         p5: Float = 0f, p6: Float = 0f, p7: Float = 0f,
@@ -439,7 +443,7 @@ class MavlinkConnection {
      *  any other path that pushes non-COMMAND_LONG messages. Always
      *  runs on Dispatchers.IO so callers can invoke from Main /
      *  Compose without NetworkOnMainThreadException. */
-    suspend fun send(payload: Any) = sendRaw(payload)
+    open suspend fun send(payload: Any) = sendRaw(payload)
 
     /** Mutate the public [state] from outside the read loop. Used by
      *  manager-level watchers (e.g. battery threshold synthesizer) to
@@ -487,7 +491,7 @@ class MavlinkConnection {
      *  3. Drone replies MISSION_REQUEST_INT(seq); we reply MISSION_ITEM_INT.
      *  4. Drone sends MISSION_ACK(MAV_MISSION_ACCEPTED) on success.
      */
-    suspend fun uploadMission(
+    open suspend fun uploadMission(
         waypoints: List<Waypoint>,
         perItemTimeoutMs: Long = 3_000,
         ackTimeoutMs: Long = 5_000,
