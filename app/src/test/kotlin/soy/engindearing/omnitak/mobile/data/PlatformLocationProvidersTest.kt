@@ -18,7 +18,7 @@ class PlatformLocationProvidersTest {
     }
 
     @Test
-    fun `only providers that are on are used`() {
+    fun `only providers the device has are used`() {
         assertEquals(listOf("gps"), PlatformLocationProviders.pick(28, listOf("gps", "passive")))
         assertEquals(emptyList<String>(), PlatformLocationProviders.pick(30, listOf("passive")))
     }

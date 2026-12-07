@@ -8,6 +8,7 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.google.android.gms.common.ConnectionResult
@@ -57,6 +58,9 @@ data class SelfFix(
  * Which of the platform's own location providers to listen to when Google Play
  * services can't give fixes: Android's fused provider where the platform has one
  * (API 31+), else GPS and network together. Pure so it can be unit tested.
+ *
+ * `available` is every provider the device has, switched on or not: one that is off is
+ * listened to as well, so fixes begin on their own once the operator switches location on.
  */
 internal object PlatformLocationProviders {
     /** LocationManager.FUSED_PROVIDER, which only exists from API 31 (spelled out for minSdk 26). */
@@ -82,14 +86,35 @@ class LocationProvider(private val context: Context) {
     private val locationManager by lazy { context.getSystemService(LocationManager::class.java) }
     private var usingPlatform = false
 
-    private val platformListener = LocationListener { loc -> offerFix(loc.toSelfFix()) }
+    // Before Android 11 the platform's LocationListener has four abstract methods, not one. The platform
+    // calls onProviderDisabled / onProviderEnabled when the operator switches location off or on (and
+    // onProviderDisabled as soon as a listener is registered on a provider that is off), and onStatusChanged
+    // on a GPS status change. A lambda would only have onLocationChanged, and the first of those calls would
+    // end the app with an AbstractMethodError. From Android 11 the other three have empty bodies of their own.
+    private val platformListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            offerFix(location.toSelfFix())
+        }
+
+        // Nothing to do for these three: the next fix still arrives through onLocationChanged.
+        @Suppress("OVERRIDE_DEPRECATION") // never called on Android 10 and later, but abstract before Android 11
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+        override fun onProviderEnabled(provider: String) {}
+
+        override fun onProviderDisabled(provider: String) {}
+    }
 
     private fun playServicesUsable(): Boolean =
         GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
 
     private fun platformProviders(): List<String> {
         val lm = locationManager ?: return emptyList()
-        return PlatformLocationProviders.pick(Build.VERSION.SDK_INT, lm.getProviders(true))
+        // Every provider the device has, switched on or not. The ones that are on right now would leave nothing
+        // to listen to when location is off as tracking starts, and switching it on later would give no fix until
+        // the app was restarted. A request on a provider that is off just waits: the platform delivers to it
+        // once it is on.
+        return PlatformLocationProviders.pick(Build.VERSION.SDK_INT, lm.getProviders(false))
     }
     private val _fix = MutableStateFlow<SelfFix?>(null)
     val fix: StateFlow<SelfFix?> = _fix.asStateFlow()

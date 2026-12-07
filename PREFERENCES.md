@@ -34,7 +34,7 @@ Three on-ramps, all of them work today on both platforms:
 | `/connect` (or bare query) | ✅ | ✅ | `host`, `port`, `proto`/`protocol`, `username`, `password`, `name`. |
 | `/import?url=...` | ✅ | ✅ | http(s) only. Downloads zip, runs data-package importer. |
 | `/preference?keyN=...&typeN=...&valueN=...` | ✅ | ✅ | Indexed groups. Unknown keys silently dropped. |
-| `/enroll?host=...&username=...&token=...` | ✅ full CSR flow; optional `callsign` sets the operator callsign once enrolled | ✅ full CSR flow | Same on a link opened from outside the app and on a QR scanned in the app. |
+| `/enroll?host=...&username=...&token=...` | ✅ full CSR flow; optional `callsign` sets the operator callsign once enrolled; optional `tiles` (an https XYZ template) sets the Custom basemap once enrolled, and the confirmation message names its host | ✅ full CSR flow; optional `callsign` sets the operator callsign once enrolled | Same on a link opened from outside the app and on a QR scanned in the app. `tiles` is Android only for now. |
 
 ## Android keys (`app/.../data/UserPrefs.kt`)
 
