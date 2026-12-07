@@ -27,11 +27,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import soy.engindearing.omnitak.mobile.data.CSREnrollmentService
-import soy.engindearing.omnitak.mobile.data.ConnectionProtocol
 import soy.engindearing.omnitak.mobile.data.DeepLinkImport
 import soy.engindearing.omnitak.mobile.data.ImportedServerConfig
 import soy.engindearing.omnitak.mobile.data.ScreenRotation
-import soy.engindearing.omnitak.mobile.data.TAKServer
 import soy.engindearing.omnitak.mobile.ui.navigation.AppNav
 import soy.engindearing.omnitak.mobile.ui.onboarding.OnboardingFlow
 import soy.engindearing.omnitak.mobile.ui.onboarding.OnboardingManager
@@ -249,25 +247,13 @@ class MainActivity : ComponentActivity() {
                 // take them, so the operator shows correctly on the team's map with
                 // nothing to type.
                 DeepLinkImport.applyLinkSettings(app.userPrefsStore, cfg)
-                app.serverManager.addServer(
-                    TAKServer(
-                        name = cfg.name,
-                        host = cfg.host,
-                        port = cfg.port,
-                        protocol = ConnectionProtocol.TLS.wire,
-                        useTLS = true,
-                        username = cfg.username,
-                        // password is the login credential, not the .p12 passphrase
-                        password = null,
-                        certificateName = enrolled.certificateName,
-                        certificatePassword = enrolled.certificatePassword,
-                        // Pin the enrollment CA so the connection validates the server's
-                        // private-CA cert (ArgusTAK). Without this the connect path falls
-                        // back to the system trust store and fails CertPathValidator.
-                        // Matches EnrollServerScreen / ServerQrScanScreen.
-                        caCertificateName = enrolled.caCertificateName,
-                        enrollmentPort = cfg.enrollmentPort,
-                    ),
+                app.serverManager.addEnrolledServer(
+                    name = cfg.name,
+                    host = cfg.host,
+                    port = cfg.port,
+                    username = cfg.username,
+                    enrollmentPort = cfg.enrollmentPort,
+                    enrolled = enrolled,
                 )
                 // The link itself is never logged: it carries the enrollment token.
                 Log.i("OmniTAK", "Enrolled + added server ${DeepLinkImport.logLabel(cfg)} from a link")

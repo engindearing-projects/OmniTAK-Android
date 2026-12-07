@@ -9,10 +9,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import soy.engindearing.omnitak.mobile.data.CSREnrollmentService
 import soy.engindearing.omnitak.mobile.data.CertVault
 import soy.engindearing.omnitak.mobile.data.ChatXml
 import soy.engindearing.omnitak.mobile.data.CoTEvent
 import soy.engindearing.omnitak.mobile.data.CoTParser
+import soy.engindearing.omnitak.mobile.data.ConnectionProtocol
 import soy.engindearing.omnitak.mobile.data.LocationProvider
 import soy.engindearing.omnitak.mobile.data.ServerStoreApi
 import soy.engindearing.omnitak.mobile.data.TAKConnection
@@ -484,6 +486,38 @@ class ServerManager(
         }
         return replacement
     }
+
+    /**
+     * Save the server an enrollment has just got a client certificate for. A link opened from
+     * outside the app, a QR scanned in the app and the Enroll screen all save through here, so
+     * what is saved cannot differ from one of them to the next.
+     */
+    fun addEnrolledServer(
+        name: String,
+        host: String,
+        port: Int,
+        username: String?,
+        enrollmentPort: Int,
+        enrolled: CSREnrollmentService.Result,
+    ): TAKServer = addServer(
+        TAKServer(
+            name = name,
+            host = host,
+            port = port,
+            protocol = ConnectionProtocol.TLS.wire,
+            useTLS = true,
+            username = username,
+            // The password that was typed or scanned is the enrollment login, not the .p12
+            // passphrase, and the certificate replaces it: it is not kept.
+            password = null,
+            certificateName = enrolled.certificateName,
+            certificatePassword = enrolled.certificatePassword,
+            // Pin the enrollment CA, so the connection validates the server's private-CA
+            // certificate. Without it the connection falls back to the system trust store.
+            caCertificateName = enrolled.caCertificateName,
+            enrollmentPort = enrollmentPort,
+        ),
+    )
 
     fun updateServer(server: TAKServer) {
         val idx = _servers.value.indexOfFirst { it.id == server.id }
