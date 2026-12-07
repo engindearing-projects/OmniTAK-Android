@@ -66,10 +66,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import soy.engindearing.omnitak.mobile.OmniTAKApp
 import soy.engindearing.omnitak.mobile.data.CSREnrollmentService
-import soy.engindearing.omnitak.mobile.data.ConnectionProtocol
 import soy.engindearing.omnitak.mobile.data.DeepLinkImport
 import soy.engindearing.omnitak.mobile.data.ImportedServerConfig
-import soy.engindearing.omnitak.mobile.data.TAKServer
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalAccent
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalBackground
 import java.util.concurrent.Executors
@@ -363,21 +361,13 @@ private fun enrollAndAdd(
         result.onSuccess { enrolled ->
             // Same as a link opened from outside the app: the callsign and basemap the link names.
             DeepLinkImport.applyLinkSettings(app.userPrefsStore, cfg)
-            app.serverManager.addServer(
-                TAKServer(
-                    name = cfg.name,
-                    host = cfg.host,
-                    port = cfg.port,
-                    protocol = ConnectionProtocol.TLS.wire,
-                    useTLS = true,
-                    username = cfg.username,
-                    // password is the login/enrollment credential, not the .p12 passphrase
-                    password = null,
-                    certificateName = enrolled.certificateName,
-                    certificatePassword = enrolled.certificatePassword,
-                    caCertificateName = enrolled.caCertificateName,
-                    enrollmentPort = cfg.enrollmentPort,
-                ),
+            app.serverManager.addEnrolledServer(
+                name = cfg.name,
+                host = cfg.host,
+                port = cfg.port,
+                username = cfg.username,
+                enrollmentPort = cfg.enrollmentPort,
+                enrolled = enrolled,
             )
             withContext(Dispatchers.Main) {
                 Toast.makeText(

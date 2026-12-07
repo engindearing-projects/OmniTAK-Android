@@ -54,8 +54,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import soy.engindearing.omnitak.mobile.OmniTAKApp
 import soy.engindearing.omnitak.mobile.data.CSREnrollmentService
-import soy.engindearing.omnitak.mobile.data.ConnectionProtocol
-import soy.engindearing.omnitak.mobile.data.TAKServer
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalAccent
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalBackground
 
@@ -151,24 +149,13 @@ fun EnrollServerScreen(onDone: () -> Unit) {
                             }
                             isEnrolling = false
                             result.onSuccess { enrolled ->
-                                manager.addServer(
-                                    TAKServer(
-                                        name = name.trim().ifBlank { host.trim() },
-                                        host = host.trim(),
-                                        port = connectPort!!,
-                                        protocol = ConnectionProtocol.TLS.wire,
-                                        useTLS = true,
-                                        username = username.trim().takeIf { it.isNotBlank() },
-                                        // password is the LOGIN credential, NOT the .p12 passphrase;
-                                        // it's intentionally not persisted post-enrollment
-                                        password = null,
-                                        certificateName = enrolled.certificateName,
-                                        certificatePassword = enrolled.certificatePassword,
-                                        // Pin against the enrollment CA on every future
-                                        // connect — replaces dev-mode trust-all (#38).
-                                        caCertificateName = enrolled.caCertificateName,
-                                        enrollmentPort = enrollPort!!,
-                                    ),
+                                manager.addEnrolledServer(
+                                    name = name.trim().ifBlank { host.trim() },
+                                    host = host.trim(),
+                                    port = connectPort!!,
+                                    username = username.trim().takeIf { it.isNotBlank() },
+                                    enrollmentPort = enrollPort!!,
+                                    enrolled = enrolled,
                                 )
                                 onDone()
                             }
