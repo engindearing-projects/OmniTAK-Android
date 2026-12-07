@@ -238,9 +238,55 @@ object DeepLinkImport {
         }
     }
 
-    /** What the operator is told once an enrollment has gone through. */
-    fun enrolledMessage(cfg: ImportedServerConfig): String =
-        "Enrolled & connected: ${cfg.name}" + (cfg.callsign?.let { " as $it" } ?: "")
+    /**
+     * What the operator is told once an enrollment has gone through. When the link also switched the
+     * basemap (`tiles`), it says where the map now comes from: the host only, since the path of a tile
+     * server often holds a key.
+     */
+    fun enrolledMessage(cfg: ImportedServerConfig): String {
+        val enrolled = "Enrolled & connected: ${cfg.name}" + (cfg.callsign?.let { " as $it" } ?: "")
+        val tiles = cfg.tileUrl ?: return enrolled
+        return "$enrolled. Basemap " + (tileHost(tiles)?.let { "set to $it" } ?: "changed")
+    }
+
+    /**
+     * The host a tile template points at, to tell the operator where the map comes from: lower case,
+     * with no scheme, user-info, port, path or query. Null when there is no host to name.
+     *
+     * Read by hand rather than with [Uri] (which needs Robolectric to run in a unit test) or
+     * [java.net.URI] (which refuses the `{z}/{x}/{y}` braces). The host ends at the first `/`, `\`,
+     * `?` or `#` (the HTTP client and browsers read a backslash in an https address as a slash), and it
+     * is what follows the last `@` before that, so `https://maps.example@evil.example/...` names
+     * evil.example, the one that is actually asked. What is left after the host must be a port; an
+     * address the HTTP client would refuse gives null rather than a host that may not be the one asked.
+     *
+     * `internal` so it can be unit-tested without Robolectric.
+     */
+    internal fun tileHost(url: String): String? {
+        val trimmed = url.trim()
+        val schemeEnd = trimmed.indexOf("://")
+        val hasScheme = schemeEnd > 0 && trimmed.substring(0, schemeEnd).all { it.isLetterOrDigit() || it in "+-." }
+        val afterScheme = if (hasScheme) trimmed.substring(schemeEnd + 3) else trimmed
+        val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '\\', '?', '#'))
+        val authority = (if (authorityEnd >= 0) afterScheme.substring(0, authorityEnd) else afterScheme)
+            .substringAfterLast('@')
+
+        val host: String
+        val port: String
+        if (authority.startsWith("[")) {
+            // An IPv6 address keeps its brackets; the colons inside them are not a port.
+            val close = authority.indexOf(']')
+            if (close < 0) return null
+            host = authority.substring(0, close + 1)
+            port = authority.substring(close + 1)
+        } else {
+            val colon = authority.indexOf(':')
+            host = if (colon >= 0) authority.substring(0, colon) else authority
+            port = if (colon >= 0) authority.substring(colon) else ""
+        }
+        if (port.isNotEmpty() && (port[0] != ':' || !port.drop(1).all { it.isDigit() })) return null
+        return host.takeIf { it.isNotEmpty() && it != "[]" }?.lowercase()
+    }
 
     /**
      * How a server that came from a link is named in the log: its name and address only. The
