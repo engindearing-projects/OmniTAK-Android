@@ -1,5 +1,7 @@
 package soy.engindearing.omnitak.mobile.data
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -73,6 +75,7 @@ data class ConfigProfile(
  * Username is intentionally excluded — it is PII (often the callsign) and
  * the teammate enters their own credentials during the CSR enrollment flow.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ProfileServer(
     val id: String,
@@ -82,6 +85,13 @@ data class ProfileServer(
     val protocol: String,
     val useTLS: Boolean,
     val allowUntrustedTls: Boolean = false,
+    /**
+     * The server's Marti REST API port when it is not the conventional 8443 (#199, iOS #114
+     * parity); null = 8443. Written only when set, whatever the encoder's defaults setting,
+     * so the payload of a profile whose servers have no such port is the one it always was.
+     * A profile made before this field existed has no such key and reads as null.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val secureApiPort: Int? = null,
     // username / password / certificatePassword / certificateName intentionally excluded.
 ) {
     companion object {
@@ -94,6 +104,7 @@ data class ProfileServer(
             protocol = s.protocol,
             useTLS = s.useTLS,
             allowUntrustedTls = s.allowUntrustedTls,
+            secureApiPort = s.secureApiPort,
             // username intentionally excluded — PII; teammate enters at enrollment.
         )
 
@@ -110,6 +121,9 @@ data class ProfileServer(
             protocol = ps.protocol,
             useTLS = ps.useTLS,
             allowUntrustedTls = false,
+            // A port that is not one (a hand-made payload) is left out rather than carried: it would
+            // be dialed as written. The Marti API port is not a secret, so it travels with the server.
+            secureApiPort = ps.secureApiPort?.takeIf { it in 1..65535 },
             // username intentionally null — not in profile (PII); teammate provides at enrollment.
         )
     }
