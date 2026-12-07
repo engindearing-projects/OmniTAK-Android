@@ -12,6 +12,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -625,6 +627,17 @@ fun AppNav() {
  * A route inside the Scaffold's content padding: below the status bar, above the bottom bar,
  * clear of a navigation bar on the side. Every route but the map is one, and its layout is what
  * it was when the NavHost carried this padding itself.
+ *
+ * The padding is also marked as consumed (#287). The routes' own Scaffolds, top bars and
+ * `imePadding()` read the window insets again, and without this they added what the padding
+ * already covers: the status bar a second time at the top, and with the keyboard up its whole
+ * height measured from the bottom of the window, on top of the bottom bar it covers. In
+ * landscape that left a form such as Vehicle Connect or Add Server no height at all.
+ *
+ * Then the keyboard: the route ends where the keyboard begins (the part of it the bottom bar
+ * does not already cover). MainActivity uses adjustResize, so the window is no longer panned
+ * to show a focused field; this is what keeps a field in view, on every route, including those
+ * that never asked for the keyboard inset themselves. A route that does ask gets nothing more.
  */
 private fun NavGraphBuilder.paddedComposable(
     route: String,
@@ -633,7 +646,13 @@ private fun NavGraphBuilder.paddedComposable(
     content: @Composable (NavBackStackEntry) -> Unit,
 ) {
     composable(route = route, arguments = arguments) { entry ->
-        Box(Modifier.fillMaxSize().padding(padding.value)) { content(entry) }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(padding.value)
+                .consumeWindowInsets(padding.value)
+                .imePadding(),
+        ) { content(entry) }
     }
 }
 
