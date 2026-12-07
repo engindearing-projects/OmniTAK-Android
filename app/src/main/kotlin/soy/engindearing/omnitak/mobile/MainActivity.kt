@@ -30,6 +30,7 @@ import soy.engindearing.omnitak.mobile.data.CSREnrollmentService
 import soy.engindearing.omnitak.mobile.data.DeepLinkImport
 import soy.engindearing.omnitak.mobile.data.ImportedServerConfig
 import soy.engindearing.omnitak.mobile.data.ScreenRotation
+import soy.engindearing.omnitak.mobile.domain.EnrolledSave
 import soy.engindearing.omnitak.mobile.ui.navigation.AppNav
 import soy.engindearing.omnitak.mobile.ui.onboarding.OnboardingFlow
 import soy.engindearing.omnitak.mobile.ui.onboarding.OnboardingManager
@@ -247,7 +248,7 @@ class MainActivity : ComponentActivity() {
                 // take them, so the operator shows correctly on the team's map with
                 // nothing to type.
                 DeepLinkImport.applyLinkSettings(app.userPrefsStore, cfg)
-                app.serverManager.addEnrolledServer(
+                val saved = app.serverManager.addEnrolledServer(
                     name = cfg.name,
                     host = cfg.host,
                     port = cfg.port,
@@ -256,7 +257,8 @@ class MainActivity : ComponentActivity() {
                     enrolled = enrolled,
                 )
                 // The link itself is never logged: it carries the enrollment token.
-                Log.i("OmniTAK", "Enrolled + added server ${DeepLinkImport.logLabel(cfg)} from a link")
+                val what = if (saved == EnrolledSave.UPDATED) "Enrolled again + updated" else "Enrolled + added"
+                Log.i("OmniTAK", "$what server ${DeepLinkImport.logLabel(cfg)} from a link")
                 Toast.makeText(
                     this@MainActivity,
                     DeepLinkImport.enrolledMessage(cfg),

@@ -28,7 +28,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Mirrors iOS ServerManager behavior:
  *  - addServer is idempotent on host + port + protocol (iOS #42); the manual
- *    Add Server screen uses addOrReplaceServer, which replaces that entry instead
+ *    Add Server screen and enrollment (addEnrolledServer) use addOrReplaceServer,
+ *    which updates that entry instead
  *  - toggling/disabling the active server hands off to the next enabled
  *    server so the UI doesn't keep pointing at a disabled one (iOS #41)
  *  - newly added enabled server becomes active when no enabled active exists
@@ -452,8 +453,9 @@ class ServerManager(
      * CA. The live connection is dropped and dialed again when anything but the
      * name or the Marti API port changed (that port is only read when the REST
      * client is built, so a rename or a new port alone leaves the stream running).
-     * With no match this is [addServer]. QR scan, enrollment and data package
-     * imports keep using [addServer].
+     * With no match this is [addServer]. Enrollment saves through [addEnrolledServer], which
+     * uses this. Plain connect links, connect QR codes and data package imports keep using
+     * [addServer].
      */
     fun addOrReplaceServer(server: TAKServer): TAKServer {
         val existing = _servers.value.firstOrNull { it.matchesEndpoint(server) } ?: return addServer(server)
@@ -491,6 +493,22 @@ class ServerManager(
      * Save the server an enrollment has just got a client certificate for. A link opened from
      * outside the app, a QR scanned in the app and the Enroll screen all save through here, so
      * what is saved cannot differ from one of them to the next.
+     *
+     * Every enrollment makes a new certificate with a new random passphrase and writes it over
+     * the file of the same name (host and user name). An entry that is already there for this
+     * server has to take that passphrase: [addServer] handed the entry back unchanged, so it kept
+     * the old one. The live connection went on working (its key is in memory), but after the next
+     * restart the file no longer opened, the server was dialed without a client certificate and
+     * refused, over and over, until the server was deleted and enrolled again.
+     *
+     * So the entry is saved with [addOrReplaceServer], which merges into the one that is there:
+     *  - it keeps its id, its place in the list, its default flag, its Marti API port (an
+     *    enrollment does not know it) and a login stored with it
+     *  - it takes the new certificate, passphrase and CA pin, and the name and user name of this
+     *    enrollment; a CA pin also ends an earlier trust-all choice
+     *  - a server that was switched off is switched on, because the message after an enrollment
+     *    says it is connected
+     *  - its connection is dropped and dialed again, so it is built with the new certificate
      */
     fun addEnrolledServer(
         name: String,
@@ -499,8 +517,8 @@ class ServerManager(
         username: String?,
         enrollmentPort: Int,
         enrolled: CSREnrollmentService.Result,
-    ): TAKServer = addServer(
-        TAKServer(
+    ): EnrolledSave {
+        val server = TAKServer(
             name = name,
             host = host,
             port = port,
@@ -516,8 +534,11 @@ class ServerManager(
             // certificate. Without it the connection falls back to the system trust store.
             caCertificateName = enrolled.caCertificateName,
             enrollmentPort = enrollmentPort,
-        ),
-    )
+        )
+        val alreadySaved = _servers.value.any { it.matchesEndpoint(server) }
+        addOrReplaceServer(server)
+        return if (alreadySaved) EnrolledSave.UPDATED else EnrolledSave.ADDED
+    }
 
     fun updateServer(server: TAKServer) {
         val idx = _servers.value.indexOfFirst { it.id == server.id }
@@ -582,3 +603,9 @@ class ServerManager(
         scope.launch { store.saveActiveServerId(id) }
     }
 }
+
+/**
+ * What [ServerManager.addEnrolledServer] did: put a new entry in the list ([ADDED]), or took the
+ * new certificate into the entry that was already there for the server ([UPDATED]).
+ */
+enum class EnrolledSave { ADDED, UPDATED }
