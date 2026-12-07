@@ -58,6 +58,9 @@ data class SelfFix(
  * Which of the platform's own location providers to listen to when Google Play
  * services can't give fixes: Android's fused provider where the platform has one
  * (API 31+), else GPS and network together. Pure so it can be unit tested.
+ *
+ * `available` is every provider the device has, switched on or not: one that is off is
+ * listened to as well, so fixes begin on their own once the operator switches location on.
  */
 internal object PlatformLocationProviders {
     /** LocationManager.FUSED_PROVIDER, which only exists from API 31 (spelled out for minSdk 26). */
@@ -107,7 +110,11 @@ class LocationProvider(private val context: Context) {
 
     private fun platformProviders(): List<String> {
         val lm = locationManager ?: return emptyList()
-        return PlatformLocationProviders.pick(Build.VERSION.SDK_INT, lm.getProviders(true))
+        // Every provider the device has, switched on or not. The ones that are on right now would leave nothing
+        // to listen to when location is off as tracking starts, and switching it on later would give no fix until
+        // the app was restarted. A request on a provider that is off just waits: the platform delivers to it
+        // once it is on.
+        return PlatformLocationProviders.pick(Build.VERSION.SDK_INT, lm.getProviders(false))
     }
     private val _fix = MutableStateFlow<SelfFix?>(null)
     val fix: StateFlow<SelfFix?> = _fix.asStateFlow()
