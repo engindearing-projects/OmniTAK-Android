@@ -245,9 +245,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             result.onSuccess { enrolled ->
-                // The issuing server named this operator: take its callsign, so
-                // the operator shows correctly on the team's map with nothing to type.
-                DeepLinkImport.applyLinkCallsign(app.userPrefsStore, cfg)
+                // The issuing server named this operator (and maybe the team's basemap):
+                // take them, so the operator shows correctly on the team's map with
+                // nothing to type.
+                DeepLinkImport.applyLinkSettings(app.userPrefsStore, cfg)
                 app.serverManager.addServer(
                     TAKServer(
                         name = cfg.name,

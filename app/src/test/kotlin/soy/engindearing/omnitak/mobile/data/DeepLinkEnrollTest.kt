@@ -156,6 +156,45 @@ class DeepLinkEnrollTest {
         assertNull(DeepLinkImport.parseEnrollLink(without!!)!!.callsign)
     }
 
+    // ── tiles= (the team's basemap) ───────────────────────────────────────
+
+    @Test
+    fun sanitizeTileUrl_takesAnHttpsXyzTemplate() {
+        assertEquals(
+            "https://maps.team.example:8451/k/range/{z}/{x}/{y}.png",
+            DeepLinkImport.sanitizeTileUrl("  https://maps.team.example:8451/k/range/{z}/{x}/{y}.png "),
+        )
+        // The ${z} / {$z} variants other TAK tools write are normalised.
+        assertEquals(
+            "https://t.example/{z}/{x}/{y}.jpg",
+            DeepLinkImport.sanitizeTileUrl("https://t.example/\${z}/\${x}/\${y}.jpg"),
+        )
+    }
+
+    @Test
+    fun sanitizeTileUrl_refusesAnythingElse() {
+        assertNull(DeepLinkImport.sanitizeTileUrl(null))
+        assertNull(DeepLinkImport.sanitizeTileUrl(""))
+        assertNull(DeepLinkImport.sanitizeTileUrl("http://t.example/{z}/{x}/{y}.png"))   // not https
+        assertNull(DeepLinkImport.sanitizeTileUrl("https://t.example/{z}/{x}.png"))      // no {y}
+        assertNull(DeepLinkImport.sanitizeTileUrl("javascript:alert(1)//{z}{x}{y}"))
+        assertNull(DeepLinkImport.sanitizeTileUrl("https://t.example/{z}/{x}/{y}.png\nX"))
+        assertNull(DeepLinkImport.sanitizeTileUrl("https://t.example/a b/{z}/{x}/{y}.png"))
+        assertNull(DeepLinkImport.sanitizeTileUrl("https://t.example/" + "a".repeat(1100) + "/{z}/{x}/{y}"))
+    }
+
+    @Test
+    fun parseEnrollLink_readsOptionalTiles() {
+        val uri = parsed(
+            "tak://com.atakmap.app/enroll?host=tak.example.com&username=u&token=t" +
+                "&tiles=https%3A%2F%2Fmaps.example%2Frange%2F%7Bz%7D%2F%7Bx%7D%2F%7By%7D.png",
+        )
+        assumeTrue("Uri.parse stubbed on JVM", uri != null)
+        assertEquals("https://maps.example/range/{z}/{x}/{y}.png", DeepLinkImport.parseEnrollLink(uri!!)!!.tileUrl)
+        val without = parsed("tak://com.atakmap.app/enroll?host=tak.example.com&username=u&token=t")
+        assertNull(DeepLinkImport.parseEnrollLink(without!!)!!.tileUrl)
+    }
+
     @Test
     fun parseEnrollLink_bareHostDefaultsConnectPort8089() {
         val uri = parsed("tak://com.atakmap.app/enroll?host=tak.example.com&username=u&token=t")

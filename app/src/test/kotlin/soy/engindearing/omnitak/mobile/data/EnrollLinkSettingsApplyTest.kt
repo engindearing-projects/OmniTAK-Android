@@ -16,12 +16,12 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 /**
- * The `callsign` of an enrollment link, applied after a successful enrollment. Both
+ * The `callsign` and `tiles` of an enrollment link, applied after a successful enrollment. Both
  * enrollment paths (a link opened from outside the app, and a QR scanned in the app's
- * own scanner) call [DeepLinkImport.applyLinkCallsign], so one link gives one callsign.
+ * own scanner) call [DeepLinkImport.applyLinkSettings], so one link gives one result.
  * These run the real preferences store against a file-backed DataStore.
  */
-class EnrollLinkCallsignApplyTest {
+class EnrollLinkSettingsApplyTest {
 
     @get:Rule val tmp = TemporaryFolder()
 
@@ -42,7 +42,7 @@ class EnrollLinkCallsignApplyTest {
         dsScope.cancel()
     }
 
-    private fun config(callsign: String?) = ImportedServerConfig(
+    private fun config(callsign: String?, tileUrl: String? = null) = ImportedServerConfig(
         name = "Team Server",
         host = "tak.example.com",
         port = 8089,
@@ -50,12 +50,13 @@ class EnrollLinkCallsignApplyTest {
         username = "alpha",
         password = "token",
         callsign = callsign,
+        tileUrl = tileUrl,
     )
 
     @Test fun a_link_with_a_callsign_sets_the_operator_callsign() = runBlocking {
         store.update { it.copy(callsign = "OMNI-1") }
 
-        DeepLinkImport.applyLinkCallsign(store, config("ALPHA-1"))
+        DeepLinkImport.applyLinkSettings(store, config("ALPHA-1"))
 
         assertEquals("ALPHA-1", store.prefs.first().callsign)
     }
@@ -63,7 +64,7 @@ class EnrollLinkCallsignApplyTest {
     @Test fun a_link_without_a_callsign_keeps_the_operator_callsign() = runBlocking {
         store.update { it.copy(callsign = "ROCKFACE") }
 
-        DeepLinkImport.applyLinkCallsign(store, config(null))
+        DeepLinkImport.applyLinkSettings(store, config(null))
 
         assertEquals("ROCKFACE", store.prefs.first().callsign)
     }
@@ -71,11 +72,33 @@ class EnrollLinkCallsignApplyTest {
     @Test fun nothing_else_in_the_preferences_changes() = runBlocking {
         store.update { it.copy(callsign = "OMNI-1", team = "Red", selfUid = "ANDROID-keep") }
 
-        DeepLinkImport.applyLinkCallsign(store, config("ALPHA-1"))
+        DeepLinkImport.applyLinkSettings(store, config("ALPHA-1"))
 
         val prefs = store.prefs.first()
         assertEquals("Red", prefs.team)
         assertEquals("ANDROID-keep", prefs.selfUid)
+    }
+
+    @Test fun a_link_with_tiles_sets_the_custom_basemap() = runBlocking {
+        store.update { it.copy(callsign = "OMNI-1", mapProvider = MapProvider.TOPO_HINT, customTileUrl = "") }
+
+        DeepLinkImport.applyLinkSettings(store, config(null, "https://maps.example/range/{z}/{x}/{y}.png"))
+
+        val prefs = store.prefs.first()
+        assertEquals(MapProvider.WMTS_CUSTOM, prefs.mapProvider)
+        assertEquals("https://maps.example/range/{z}/{x}/{y}.png", prefs.customTileUrl)
+        assertEquals("OMNI-1", prefs.callsign)   // a link without a callsign keeps it
+    }
+
+    @Test fun a_link_without_tiles_keeps_the_basemap() = runBlocking {
+        store.update { it.copy(mapProvider = MapProvider.OSM_RASTER, customTileUrl = "https://mine.example/{z}/{x}/{y}.png") }
+
+        DeepLinkImport.applyLinkSettings(store, config("ALPHA-1"))
+
+        val prefs = store.prefs.first()
+        assertEquals(MapProvider.OSM_RASTER, prefs.mapProvider)
+        assertEquals("https://mine.example/{z}/{x}/{y}.png", prefs.customTileUrl)
+        assertEquals("ALPHA-1", prefs.callsign)
     }
 
     @Test fun the_message_names_the_callsign_only_when_the_link_set_one() {
