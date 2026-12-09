@@ -34,6 +34,7 @@ import soy.engindearing.omnitak.mobile.domain.ChatStore
 import soy.engindearing.omnitak.mobile.domain.ContactAging
 import soy.engindearing.omnitak.mobile.domain.ContactStore
 import soy.engindearing.omnitak.mobile.domain.ConnectionState
+import soy.engindearing.omnitak.mobile.domain.FgsWant
 import soy.engindearing.omnitak.mobile.domain.DataPackageBootstrap
 import soy.engindearing.omnitak.mobile.domain.DrawingStore
 import soy.engindearing.omnitak.mobile.domain.ForegroundTracker
@@ -47,6 +48,7 @@ import soy.engindearing.omnitak.mobile.domain.MeshCoTRouter
 import soy.engindearing.omnitak.mobile.domain.MeshFrameworkManager
 import soy.engindearing.omnitak.mobile.domain.SelfPositionBroadcaster
 import soy.engindearing.omnitak.mobile.domain.TAKConnectionService
+import soy.engindearing.omnitak.mobile.domain.fgsWant
 import soy.engindearing.omnitak.mobile.domain.MeshtasticManager
 import soy.engindearing.omnitak.mobile.domain.MeshCoreManager
 import soy.engindearing.omnitak.mobile.data.MeshFramework
@@ -152,23 +154,16 @@ class OmniTAKApp : Application() {
         appScope.launch {
             var pendingStart: Job? = null
             combine(
-                serverManager.connectionState,
+                // Per server and not the aggregate state: a server has an entry
+                // for as long as it is being kept connected, also while its link
+                // is down between a drop and the next dial. [fgsWant] holds the
+                // service through that instead of stopping it.
+                serverManager.serverStates,
                 meshtastic.activeConnectionState,
                 meshcore.activeConnectionState,
                 meshtastic.autoReconnectPending,
-            ) { server, mesh, meshCore, meshReconnectPending ->
-                val states = listOf(server, mesh, meshCore)
-                when {
-                    states.any { it is ConnectionState.Connected } -> FgsWant.START
-                    // A BLE radio dropped but we're still retrying it —
-                    // start (or keep) the FGS so the retry loop survives
-                    // Doze instead of stalling until the app is foregrounded.
-                    meshReconnectPending -> FgsWant.START
-                    // Connecting / Failed hold the service as before — a
-                    // transient reconnect must not bounce the FGS.
-                    states.all { it is ConnectionState.Disconnected } -> FgsWant.STOP
-                    else -> FgsWant.HOLD
-                }
+            ) { servers, mesh, meshCore, meshReconnectPending ->
+                fgsWant(servers.values, mesh, meshCore, meshReconnectPending)
             }.distinctUntilChanged().collect { want ->
                 when (want) {
                     FgsWant.START -> {
@@ -1056,6 +1051,3 @@ private fun meshChannelTitle(channel: AdminResponse.Channel): String {
         else -> "Mesh: Channel ${channel.index}"
     }
 }
-
-/** Desired foreground-service state derived from the server + mesh links. */
-private enum class FgsWant { START, HOLD, STOP }

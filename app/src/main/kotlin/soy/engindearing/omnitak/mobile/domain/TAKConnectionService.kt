@@ -27,8 +27,9 @@ import soy.engindearing.omnitak.mobile.R
  * The service does NOT own the [TAKConnection] — that still lives on
  * the application-scoped [ServerManager]. This class only carries the
  * `startForeground` privilege so the OS treats our networking as
- * intentional ongoing work. When [ServerManager.connectionState] flips
- * to Connected we start the service; on Disconnected we stop it.
+ * intentional ongoing work. It is started when a link comes up, kept while
+ * a link that dropped is being dialed again, and stopped once no link is
+ * wanted any more ([fgsWant]).
  *
  * Issue #5 — H!rO reported the connection drops after a few seconds in
  * the background and confirmed disabling battery optimisation works
@@ -189,9 +190,11 @@ class TAKConnectionService : Service() {
                 context.getSystemService(NotificationManager::class.java)?.cancel(PAUSED_NOTIFICATION_ID)
             } catch (e: IllegalStateException) {
                 // ForegroundServiceStartNotAllowedException: the app is in
-                // the background (a reconnect with the screen off). The link
-                // carries on without the foreground privilege; the next
-                // return to the foreground starts the service again.
+                // the background and the service is not running (a link that
+                // came up after the app was left). Without the service the
+                // link does not last: Android 16 and 17 take the app's network
+                // away within seconds. The next return to the foreground starts
+                // the service again.
                 gate.startRefused()
                 Log.w(TAG, "startForegroundService refused: ${e.message}")
             }
@@ -282,5 +285,46 @@ internal class StartStopGate(private val deliveryWindowMs: Long = 10_000L) {
         val stop = stopParked && pendingStarts == 0
         if (stop) stopParked = false
         return stop
+    }
+}
+
+
+/** What a change in the links asks of [TAKConnectionService]. */
+internal enum class FgsWant { START, HOLD, STOP }
+
+/**
+ * Whether the connection service should run, from every link the app has.
+ *
+ * [servers] is the state of each server that [ServerManager] is keeping
+ * connected ([ServerManager.serverStates]). A server that was switched off,
+ * disconnected by hand or deleted is not in it.
+ *
+ * A server in that list whose link is down is about to be dialed again, so the
+ * service is left as it is ([FgsWant.HOLD]). Stopping it there loses the link
+ * for good on a locked phone: Android refuses to start a foreground service
+ * from the background, and an app in the background without one does not keep
+ * its network. Seen on a Pixel 6a with Android 17 and on an Android 16
+ * emulator: the link came back, the start of the service was refused, the
+ * socket was aborted about 3 s later and every dial after that timed out.
+ */
+internal fun fgsWant(
+    servers: Collection<ConnectionState>,
+    mesh: ConnectionState,
+    meshCore: ConnectionState,
+    meshReconnectPending: Boolean,
+): FgsWant {
+    val radios = listOf(mesh, meshCore)
+    return when {
+        (servers + radios).any { it is ConnectionState.Connected } -> FgsWant.START
+        // A BLE radio dropped and is still being retried: start (or keep) the
+        // service so the retry loop survives Doze instead of stalling until
+        // the app is opened.
+        meshReconnectPending -> FgsWant.START
+        // A server that is still being kept connected is dialing, or about to.
+        servers.isNotEmpty() -> FgsWant.HOLD
+        radios.all { it is ConnectionState.Disconnected } -> FgsWant.STOP
+        // A radio that is connecting or has failed: a reconnect in progress
+        // must not bounce the service.
+        else -> FgsWant.HOLD
     }
 }
