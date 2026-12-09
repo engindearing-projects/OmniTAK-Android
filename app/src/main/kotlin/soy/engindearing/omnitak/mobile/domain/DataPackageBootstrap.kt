@@ -22,14 +22,15 @@ import java.util.zip.ZipInputStream
  *
  * Push a zip with `adb push <name>.zip /sdcard/Android/data/<app-id>/files/import/`
  * and the next app launch will:
- *   1. Stream-extract MANIFEST/manifest.xml, certs/server.pref, any .p12s
+ *   1. Read server.pref and any .p12s out of the zip, in memory
  *   2. Parse server.pref for connectString + cert name/password
  *   3. Save .p12s into [CertVault]
  *   4. Add the server via [ServerManager.addServer] (auto-connects)
- *   5. Rename the zip to `<name>.zip.imported` so re-launches are idempotent
+ *   5. Delete the zip, whether or not the import worked (see [ImportFolder])
  *
- * No external storage permission required — getExternalFilesDir is
- * app-private under Android's scoped storage rules.
+ * The app needs no storage permission for this folder, but the folder is not
+ * private: it is on external storage and a USB connection can read it. That
+ * is why the zip, which holds the certificate and its password, does not stay.
  */
 class DataPackageBootstrap(
     private val context: Context,
@@ -43,24 +44,33 @@ class DataPackageBootstrap(
         scope.launch {
             val dir = context.getExternalFilesDir(IMPORT_DIR) ?: return@launch
             if (!dir.exists()) return@launch
-            val zips = dir.listFiles { f -> f.isFile && f.name.endsWith(".zip", ignoreCase = true) }
-                ?: return@launch
-            for (zip in zips) {
-                runCatching { importZip(zip) }
-                    .onSuccess {
-                        val renamed = File(zip.parentFile, "${zip.name}.imported")
-                        zip.renameTo(renamed)
-                        Log.i(TAG, "Imported ${zip.name} → renamed to ${renamed.name}")
-                    }
-                    .onFailure {
-                        Log.w(TAG, "Import of ${zip.name} failed: ${it.javaClass.simpleName}: ${it.message}")
-                    }
+            ImportFolder.drain(dir, import = ::importZip) { zip, failure ->
+                if (failure == null) {
+                    Log.i(TAG, "Imported ${zip.name} and removed it from the import folder")
+                } else {
+                    Log.w(TAG, "Import of ${zip.name} failed and it was removed: ${describe(failure)}")
+                }
             }
         }
     }
 
+    /**
+     * What to log about a failed import. The reasons this class gives itself name a missing
+     * file or a malformed connect string. Anything else may quote the text it choked on, and
+     * server.pref holds a password, so only its kind is logged.
+     */
+    private fun describe(failure: Throwable): String =
+        if (failure is IllegalStateException || failure is IllegalArgumentException) {
+            "${failure.javaClass.simpleName}: ${failure.message}"
+        } else {
+            failure.javaClass.simpleName
+        }
+
     private fun importZip(zip: File) {
         var serverPrefXml: String? = null
+        // Certificates are held here until server.pref has been checked, so a package that is
+        // turned away leaves nothing in the vault.
+        val certificates = mutableListOf<Pair<String, ByteArray>>()
         ZipInputStream(zip.inputStream()).use { zin ->
             while (true) {
                 val entry = zin.nextEntry ?: break
@@ -76,8 +86,7 @@ class DataPackageBootstrap(
                         serverPrefXml = String(bytes, Charsets.UTF_8)
                     }
                     name.endsWith(".p12", ignoreCase = true) -> {
-                        val displayName = name.substringAfterLast('/')
-                        certVault.importBytes(displayName, bytes)
+                        certificates += name.substringAfterLast('/') to bytes
                     }
                 }
             }
@@ -89,6 +98,8 @@ class DataPackageBootstrap(
         val (host, port, protoTag) = parseConnectString(connect)
         val useTLS = protoTag.equals("ssl", ignoreCase = true) || protoTag.equals("tls", ignoreCase = true)
         val certFileName = parsed.certificateLocation?.substringAfterLast('/')
+
+        certificates.forEach { (displayName, bytes) -> certVault.importBytes(displayName, bytes) }
 
         val server = TAKServer(
             name = parsed.description ?: zip.nameWithoutExtension,
