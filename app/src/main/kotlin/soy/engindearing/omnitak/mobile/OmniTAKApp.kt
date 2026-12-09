@@ -92,7 +92,8 @@ class OmniTAKApp : Application() {
         soy.engindearing.omnitak.mobile.data.symbology.MilStdIconService
             .loadFromAssets(this)
 
-        // Sideload data-package zips dropped into <files-dir>/import/.
+        // Sideload data-package zips dropped into the external import folder
+        // (Android/data/<app-id>/files/import/). Each zip is deleted once read.
         // Touches `serverManager` (and through it `userPrefsStore`,
         // `certVault`), so kicking it off here also wakes those lazies.
         DataPackageBootstrap(this, certVault, serverManager).runIfNeeded()

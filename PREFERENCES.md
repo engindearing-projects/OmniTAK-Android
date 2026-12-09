@@ -18,7 +18,10 @@ Three on-ramps, all of them work today on both platforms:
    already generating these for ATAK works against OmniTAK.
 3. **Data package `.zip`**: drop a `MANIFEST.xml` + `server.pref` +
    `.p12` bundle into the app via Files (iOS) / share-sheet or
-   `<app>/files/import/` (Android).
+   `<app>/files/import/` (Android). On Android the zip is read at the
+   next launch and then deleted from that folder, whether or not the
+   import worked: the folder can be read over USB, and the zip holds the
+   certificate and its password.
 
 > Server-pushed remote config (`OpenTAKserver` → many clients) shipped
 > as the `configBundleUrl` preference. Set it once via deep link or
