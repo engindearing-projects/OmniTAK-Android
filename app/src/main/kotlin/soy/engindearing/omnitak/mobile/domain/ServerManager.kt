@@ -554,6 +554,7 @@ class ServerManager(
         // snapshot still in flight) can't resurrect this row before the persist
         // below round-trips. Cleared once a persisted list confirms it's gone.
         deletedIds.add(id)
+        val deleted = _servers.value.firstOrNull { it.id == id }
         val updated = _servers.value.filterNot { it.id == id }
         _servers.value = updated
         if (_activeServer.value?.id == id) {
@@ -564,6 +565,23 @@ class ServerManager(
         persist(updated)
         disconnect(id)
         reconcileConnections(updated)
+        // The server's certificate files go with it. Its passwords already do (the
+        // credential store is pruned on persist), so the files could not be used again.
+        deleted?.let { gone ->
+            certificateFilesNoLongerUsed(gone, updated).forEach { certVault?.remove(it) }
+        }
+    }
+
+    /**
+     * The certificate store files [deleted] named (its client certificate and its CA pin)
+     * that none of the [remaining] servers names. Two servers can share a file: a client
+     * certificate picked for both, or the same CA pinned by hand.
+     */
+    internal fun certificateFilesNoLongerUsed(deleted: TAKServer, remaining: List<TAKServer>): List<String> {
+        val stillUsed = remaining.flatMap { listOfNotNull(it.certificateName, it.caCertificateName) }.toSet()
+        return listOfNotNull(deleted.certificateName, deleted.caCertificateName)
+            .filter { it.isNotBlank() && it !in stillUsed }
+            .distinct()
     }
 
     fun toggleEnabled(id: String) {
