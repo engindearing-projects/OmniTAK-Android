@@ -99,6 +99,14 @@ class IconPackImporter(private val context: Context) {
             return ImportResult.Failure("iconset.xml in $hint declares no icons")
         }
 
+        // The pack's id becomes the name of its folder, and each image is written under that
+        // folder by the name the manifest gives it. Both come from the file being imported,
+        // so an id that is not a plain name is refused, and an image whose name points
+        // outside the folder is left out.
+        if (!ContainedPath.isSingleName(parsed.uid)) {
+            return ImportResult.Failure("iconset.xml in $hint has an id that cannot be used as a folder name")
+        }
+
         // Persist images to app-private storage.
         val destDir = IconPackRegistry.get(context).packDir(parsed.uid)
         destDir.mkdirs()
@@ -110,7 +118,11 @@ class IconPackImporter(private val context: Context) {
                 Log.w(TAG, "Image not found in zip for '${iconEntry.filename}' — skipping")
                 continue
             }
-            val dest = File(destDir, iconEntry.filename)
+            val dest = ContainedPath.resolve(destDir, iconEntry.filename)
+            if (dest == null) {
+                Log.w(TAG, "Image name '${iconEntry.filename}' points outside the pack — skipping")
+                continue
+            }
             dest.parentFile?.mkdirs()
             dest.writeBytes(bytes)
             registeredIcons += ImportedIcon(name = iconEntry.name, filename = iconEntry.filename)
