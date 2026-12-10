@@ -49,6 +49,7 @@ import soy.engindearing.omnitak.mobile.domain.MeshFrameworkManager
 import soy.engindearing.omnitak.mobile.domain.SelfPositionBroadcaster
 import soy.engindearing.omnitak.mobile.domain.TAKConnectionService
 import soy.engindearing.omnitak.mobile.domain.fgsWant
+import soy.engindearing.omnitak.mobile.domain.waitingServers
 import soy.engindearing.omnitak.mobile.domain.MeshtasticManager
 import soy.engindearing.omnitak.mobile.domain.MeshCoreManager
 import soy.engindearing.omnitak.mobile.data.MeshFramework
@@ -179,7 +180,12 @@ class OmniTAKApp : Application() {
                         pendingStart?.cancel()
                         TAKConnectionService.stop(this@OmniTAKApp)
                     }
-                    FgsWant.HOLD -> { /* leave service state alone */ }
+                    FgsWant.HOLD -> {
+                        // The service is left as it is. If it is up for a server
+                        // whose link is down, its notification says that instead
+                        // of "Sharing position" until the next START.
+                        TAKConnectionService.showReconnecting(this@OmniTAKApp, waitingServerNames())
+                    }
                 }
             }
         }
@@ -343,6 +349,12 @@ class OmniTAKApp : Application() {
             else -> null
         }
     }
+
+    /** Names of the servers that are being kept connected and whose link is down. */
+    private fun waitingServerNames(): List<String> = waitingServers(
+        serverManager.serverStates.value,
+        serverManager.servers.value.associate { it.id to it.name },
+    )
 
     /**
      * Start the connection service again if a link is up. Called when the
