@@ -29,7 +29,8 @@ import soy.engindearing.omnitak.mobile.R
  * `startForeground` privilege so the OS treats our networking as
  * intentional ongoing work. It is started when a link comes up, kept while
  * a link that dropped is being dialed again, and stopped once no link is
- * wanted any more ([fgsWant]).
+ * wanted any more ([fgsWant]). Its notification says which of the two it
+ * is: sharing position over a link, or dialing a server again ([LinkNotice]).
  *
  * Issue #5 — H!rO reported the connection drops after a few seconds in
  * the background and confirmed disabling battery optimisation works
@@ -49,13 +50,17 @@ import soy.engindearing.omnitak.mobile.R
 class TAKConnectionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val linkLabel = intent?.getStringExtra(EXTRA_LINK_LABEL) ?: "TAK Server"
-        val entered = enterForeground(buildNotification(linkLabel))
+        // The words are the latest the app asked for, not the ones of this
+        // start: a drop reported while the start was on its way must show.
+        val entered = synchronized(noticeLock) {
+            enterForeground(buildNotification(this, notice)).also { showing = it }
+        }
         // A stop() that arrived between startForegroundService() and this
         // call was parked (see [stop]); honour it now that the promise to
         // call startForeground() has been kept.
         val stopRequested = gate.startDelivered()
         if (!entered || stopRequested) {
+            synchronized(noticeLock) { showing = false }
             if (entered) stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -65,6 +70,11 @@ class TAKConnectionService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onDestroy() {
+        synchronized(noticeLock) { showing = false }
+        super.onDestroy()
+    }
+
     /**
      * Android 15+: a time-limited foreground service type has used up its
      * allowance. The service has a few seconds to stop before the system
@@ -73,6 +83,7 @@ class TAKConnectionService : Service() {
      */
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "foreground service time limit reached (type=$fgsType); stopping")
+        synchronized(noticeLock) { showing = false }
         notifyPaused()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -106,26 +117,6 @@ class TAKConnectionService : Service() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
-    private fun buildNotification(linkLabel: String): Notification {
-        ensureChannel(this)
-        val tap = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("OmniTAK active")
-            .setContentText("Sharing position over $linkLabel")
-            .setSmallIcon(R.mipmap.app_icon)
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setContentIntent(tap)
-            .build()
-    }
-
     /** One-off notice that Android ended the background service at its time limit. */
     private fun notifyPaused() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
@@ -151,11 +142,17 @@ class TAKConnectionService : Service() {
     companion object {
         private const val TAG = "TAKConnService"
         private const val CHANNEL_ID = "tak_connection"
-        private const val NOTIFICATION_ID = 1001
+        internal const val NOTIFICATION_ID = 1001
         private const val PAUSED_NOTIFICATION_ID = 1002
-        private const val EXTRA_LINK_LABEL = "link_label"
 
         private val gate = StartStopGate()
+
+        // What the notification says, and whether the service is up showing
+        // it. Both under [noticeLock]: the app sets the words from its own
+        // threads, onStartCommand reads them on the main thread.
+        private val noticeLock = Any()
+        private var notice = LinkNotice.sharing("TAK Server")
+        private var showing = false
 
         /**
          * Foreground service types to try, most preferred first.
@@ -182,8 +179,8 @@ class TAKConnectionService : Service() {
          *  "Meshtastic mesh", or both — shown in the persistent chip. */
         fun start(context: Context, linkLabel: String) {
             ensureChannel(context)
+            synchronized(noticeLock) { notice = LinkNotice.sharing(linkLabel) }
             val intent = Intent(context, TAKConnectionService::class.java)
-                .putExtra(EXTRA_LINK_LABEL, linkLabel)
             gate.startIssued(SystemClock.elapsedRealtime())
             try {
                 ContextCompat.startForegroundService(context, intent)
@@ -211,7 +208,48 @@ class TAKConnectionService : Service() {
          */
         fun stop(context: Context) {
             if (!gate.stopRequested(SystemClock.elapsedRealtime())) return
+            synchronized(noticeLock) { showing = false }
             context.stopService(Intent(context, TAKConnectionService::class.java))
+        }
+
+        /**
+         * No link is up any more and the servers named in [waiting] are being
+         * dialed again: say so in the notification instead of "Sharing
+         * position". The service itself is left as it is ([FgsWant.HOLD]);
+         * the next [start] puts the usual words back.
+         *
+         * Nothing is posted while the service is not up. A notification under
+         * its id would then have no service behind it to take it away again.
+         * The words are still kept for a start that is on its way.
+         */
+        fun showReconnecting(context: Context, waiting: List<String>) {
+            val words = LinkNotice.reconnecting(waiting) ?: return
+            synchronized(noticeLock) {
+                notice = words
+                if (!showing) return
+                context.getSystemService(NotificationManager::class.java)
+                    ?.notify(NOTIFICATION_ID, buildNotification(context, words))
+            }
+        }
+
+        private fun buildNotification(context: Context, words: LinkNotice): Notification {
+            ensureChannel(context)
+            val tap = PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle(words.title)
+                .setContentText(words.text)
+                .setSmallIcon(R.mipmap.app_icon)
+                .setOngoing(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setContentIntent(tap)
+                .build()
         }
 
         private fun ensureChannel(context: Context) {
@@ -328,3 +366,29 @@ internal fun fgsWant(
         else -> FgsWant.HOLD
     }
 }
+
+/** The words of the connection notification. */
+internal data class LinkNotice(val title: String, val text: String) {
+    companion object {
+        /** A link is up. [linkLabel] names it: a server, "mesh radio", or both. */
+        fun sharing(linkLabel: String) = LinkNotice("OmniTAK active", "Sharing position over $linkLabel")
+
+        /**
+         * No link is up and the servers named in [waiting] are being dialed
+         * again. Null when there is none, so there is nothing to say.
+         */
+        fun reconnecting(waiting: List<String>): LinkNotice? {
+            val first = waiting.firstOrNull() ?: return null
+            val whom = if (waiting.size == 1) first else "$first and ${waiting.size - 1} more"
+            return LinkNotice("OmniTAK reconnecting", "Not connected to $whom. Trying again.")
+        }
+    }
+}
+
+/**
+ * Names of the servers that are being kept connected and whose link is not
+ * up. [states] is [ServerManager.serverStates], [names] maps a server id to
+ * the name the operator gave it.
+ */
+internal fun waitingServers(states: Map<String, ConnectionState>, names: Map<String, String>): List<String> =
+    states.filterValues { it !is ConnectionState.Connected }.keys.mapNotNull { names[it] }
