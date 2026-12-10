@@ -7,11 +7,17 @@ import org.junit.Test
 /**
  * When the connection service is started, stopped or left alone ([fgsWant]).
  *
- * The case that matters most is a server link that drops while the phone is
- * locked. The service used to be stopped the moment the link read Disconnected.
- * Android does not let an app in the background start a foreground service
- * again, and without one it takes the app's network away within seconds, so
- * the link was back for a moment and then gone.
+ * Two cases matter most, and both come from the same two rules of Android: an
+ * app in the background cannot start a foreground service, and without one it
+ * loses its network within seconds.
+ *
+ * A server link that drops while the phone is locked. The service used to be
+ * stopped the moment the link read Disconnected, so the link was back for a
+ * moment and then gone.
+ *
+ * A server that has not connected yet when the app is left. The service used
+ * to wait for the first connection, so no dial got through after that and the
+ * server stayed down until the app was opened again.
  */
 class FgsWantTest {
 
@@ -44,23 +50,21 @@ class FgsWantTest {
     }
 
     @Test
-    fun a_server_whose_link_dropped_keeps_the_service() {
-        assertEquals(
-            "the server is still being kept connected, so it is about to be dialed again",
-            FgsWant.HOLD,
-            want(servers = listOf(down)),
-        )
+    fun a_server_that_has_not_connected_yet_starts_the_service() {
+        // What a server reports from its first dial on while it cannot be reached.
+        assertEquals(FgsWant.START, want(servers = listOf(dialing)))
+        assertEquals(FgsWant.START, want(servers = listOf(failed)))
+        assertEquals("between two dials", FgsWant.START, want(servers = listOf(down)))
     }
 
     @Test
-    fun the_service_is_never_stopped_between_a_drop_and_the_reconnect() {
+    fun the_service_stays_started_from_a_drop_to_the_reconnect() {
         // What one server reports from a drop to the reconnect, with a dial that fails in between.
         val states = listOf(up, down, dialing, failed, dialing, up)
         val wants = states.map { want(servers = listOf(it)) }
 
         assertFalse("wants=$wants", FgsWant.STOP in wants)
-        assertEquals(FgsWant.START, wants.first())
-        assertEquals(FgsWant.START, wants.last())
+        assertEquals("wants=$wants", List(states.size) { FgsWant.START }, wants)
     }
 
     @Test

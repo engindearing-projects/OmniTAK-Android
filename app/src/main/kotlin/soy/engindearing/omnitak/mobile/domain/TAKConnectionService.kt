@@ -27,10 +27,11 @@ import soy.engindearing.omnitak.mobile.R
  * The service does NOT own the [TAKConnection] — that still lives on
  * the application-scoped [ServerManager]. This class only carries the
  * `startForeground` privilege so the OS treats our networking as
- * intentional ongoing work. It is started when a link comes up, kept while
- * a link that dropped is being dialed again, and stopped once no link is
- * wanted any more ([fgsWant]). Its notification says which of the two it
- * is: sharing position over a link, or dialing a server again ([LinkNotice]).
+ * intentional ongoing work. It runs from the first dial of a server on,
+ * through every drop and the dials that follow it, and is stopped once no
+ * link is wanted any more ([fgsWant]). Its notification says which of the
+ * two it is: sharing position over a link, or dialing a server
+ * ([LinkNotice]).
  *
  * Issue #5 — H!rO reported the connection drops after a few seconds in
  * the background and confirmed disabling battery optimisation works
@@ -178,8 +179,13 @@ class TAKConnectionService : Service() {
         /** [linkLabel] names what we're holding open — a server name,
          *  "Meshtastic mesh", or both — shown in the persistent chip. */
         fun start(context: Context, linkLabel: String) {
-            ensureChannel(context)
             synchronized(noticeLock) { notice = LinkNotice.sharing(linkLabel) }
+            launch(context)
+        }
+
+        /** Ask Android to start the service. It shows the words that are current when the start arrives. */
+        private fun launch(context: Context) {
+            ensureChannel(context)
             val intent = Intent(context, TAKConnectionService::class.java)
             gate.startIssued(SystemClock.elapsedRealtime())
             try {
@@ -187,11 +193,12 @@ class TAKConnectionService : Service() {
                 context.getSystemService(NotificationManager::class.java)?.cancel(PAUSED_NOTIFICATION_ID)
             } catch (e: IllegalStateException) {
                 // ForegroundServiceStartNotAllowedException: the app is in
-                // the background and the service is not running (a link that
-                // came up after the app was left). Without the service the
-                // link does not last: Android 16 and 17 take the app's network
-                // away within seconds. The next return to the foreground starts
-                // the service again.
+                // the background and the service is not running (a server
+                // that was switched on, or an app that was started, with the
+                // app not on screen). Without the service a link does not
+                // last and a dial does not get through: Android 16 and 17
+                // take the app's network away within seconds. The next
+                // return to the foreground starts the service again.
                 gate.startRefused()
                 Log.w(TAG, "startForegroundService refused: ${e.message}")
             }
@@ -213,23 +220,31 @@ class TAKConnectionService : Service() {
         }
 
         /**
-         * No link is up any more and the servers named in [waiting] are being
-         * dialed again: say so in the notification instead of "Sharing
-         * position". The service itself is left as it is ([FgsWant.HOLD]);
-         * the next [start] puts the usual words back.
+         * No link is up and the servers named in [waiting] are being dialed:
+         * run the service for them, with a notification that says so instead
+         * of "Sharing position". The next [start] puts the usual words back.
          *
-         * Nothing is posted while the service is not up. A notification under
-         * its id would then have no service behind it to take it away again.
-         * The words are still kept for a start that is on its way.
+         * A service that is up only gets the new words. One that is not up is
+         * started. A server that has not connected yet needs it as much as one
+         * that dropped: once the app has been left, a dial without the service
+         * does not get through. [restart] starts it in any case, which is how
+         * [start] behaves.
+         *
+         * Nothing is posted here while the service is not up. A notification
+         * under its id would then have no service behind it to take it away
+         * again. It appears when the start is delivered.
          */
-        fun showReconnecting(context: Context, waiting: List<String>) {
+        fun startWaiting(context: Context, waiting: List<String>, restart: Boolean = false) {
             val words = LinkNotice.reconnecting(waiting) ?: return
             synchronized(noticeLock) {
                 notice = words
-                if (!showing) return
-                context.getSystemService(NotificationManager::class.java)
-                    ?.notify(NOTIFICATION_ID, buildNotification(context, words))
+                if (showing && !restart) {
+                    context.getSystemService(NotificationManager::class.java)
+                        ?.notify(NOTIFICATION_ID, buildNotification(context, words))
+                    return
+                }
             }
+            launch(context)
         }
 
         private fun buildNotification(context: Context, words: LinkNotice): Notification {
@@ -337,13 +352,21 @@ internal enum class FgsWant { START, HOLD, STOP }
  * connected ([ServerManager.serverStates]). A server that was switched off,
  * disconnected by hand or deleted is not in it.
  *
- * A server in that list whose link is down is about to be dialed again, so the
- * service is left as it is ([FgsWant.HOLD]). Stopping it there loses the link
- * for good on a locked phone: Android refuses to start a foreground service
- * from the background, and an app in the background without one does not keep
- * its network. Seen on a Pixel 6a with Android 17 and on an Android 16
- * emulator: the link came back, the start of the service was refused, the
- * socket was aborted about 3 s later and every dial after that timed out.
+ * A server in that list whose link is not up is being dialed, or about to be,
+ * and the service runs for it as it does for a link that is up. Android
+ * refuses to start a foreground service from the background, and an app in
+ * the background without one does not keep its network. So the service has to
+ * be up before the app is left, and it must not be stopped while a dial is
+ * still to come:
+ *
+ * - Stopped at a drop, it could not be started again on a locked phone. Seen on
+ *   a Pixel 6a with Android 17 and on an Android 16 emulator: the link came
+ *   back, the start of the service was refused, the socket was aborted about
+ *   3 s later and every dial after that timed out.
+ * - Started only at the first connection, it was never there for a server that
+ *   could not be reached while the app was open. Seen on the Android 16
+ *   emulator: with the screen off no dial got through in 150 s after the
+ *   server was back, and opening the app connected it in 3 s.
  */
 internal fun fgsWant(
     servers: Collection<ConnectionState>,
@@ -358,8 +381,9 @@ internal fun fgsWant(
         // service so the retry loop survives Doze instead of stalling until
         // the app is opened.
         meshReconnectPending -> FgsWant.START
-        // A server that is still being kept connected is dialing, or about to.
-        servers.isNotEmpty() -> FgsWant.HOLD
+        // A server that is being kept connected is dialing, or about to:
+        // before its first connection as much as after a drop.
+        servers.isNotEmpty() -> FgsWant.START
         radios.all { it is ConnectionState.Disconnected } -> FgsWant.STOP
         // A radio that is connecting or has failed: a reconnect in progress
         // must not bounce the service.
@@ -392,3 +416,30 @@ internal data class LinkNotice(val title: String, val text: String) {
  */
 internal fun waitingServers(states: Map<String, ConnectionState>, names: Map<String, String>): List<String> =
     states.filterValues { it !is ConnectionState.Connected }.keys.mapNotNull { names[it] }
+
+/**
+ * What the links ask of [TAKConnectionService] at one moment: whether it
+ * should run ([want]) and, while no link is up, the servers its notification
+ * names as being dialed ([waiting], empty while a link is up or a radio is
+ * being reconnected, because the notification names that instead).
+ *
+ * The app acts each time this changes. The service keeps running from the
+ * first dial of a server to the moment it is switched off, so [want] alone
+ * would not tell the app when to change the words.
+ */
+internal data class FgsOrder(val want: FgsWant, val waiting: List<String>)
+
+/** [FgsOrder] from every link the app has. [servers] and [names] as in [waitingServers]. */
+internal fun fgsOrder(
+    servers: Map<String, ConnectionState>,
+    names: Map<String, String>,
+    mesh: ConnectionState,
+    meshCore: ConnectionState,
+    meshReconnectPending: Boolean,
+): FgsOrder {
+    val linkUp = (servers.values + mesh + meshCore).any { it is ConnectionState.Connected }
+    return FgsOrder(
+        want = fgsWant(servers.values, mesh, meshCore, meshReconnectPending),
+        waiting = if (linkUp || meshReconnectPending) emptyList() else waitingServers(servers, names),
+    )
+}
