@@ -48,7 +48,7 @@ import soy.engindearing.omnitak.mobile.domain.MeshCoTRouter
 import soy.engindearing.omnitak.mobile.domain.MeshFrameworkManager
 import soy.engindearing.omnitak.mobile.domain.SelfPositionBroadcaster
 import soy.engindearing.omnitak.mobile.domain.TAKConnectionService
-import soy.engindearing.omnitak.mobile.domain.fgsWant
+import soy.engindearing.omnitak.mobile.domain.fgsOrder
 import soy.engindearing.omnitak.mobile.domain.waitingServers
 import soy.engindearing.omnitak.mobile.domain.MeshtasticManager
 import soy.engindearing.omnitak.mobile.domain.MeshCoreManager
@@ -152,40 +152,44 @@ class OmniTAKApp : Application() {
         // eventually the process) died at screen lock. The service now runs
         // while EITHER a server socket or a mesh radio link is up, and its
         // location FGS type keeps background GPS flowing for both.
+        //
+        // The service also runs while a server is only being dialed: before its
+        // first connection and between a drop and the reconnect. A dial from an
+        // app that was left without the service does not get through, and the
+        // service cannot be started from the background, so it has to be up
+        // before the app is left. A connection that comes and goes therefore no
+        // longer starts and stops it. The debounce still spares a start for a
+        // server that is switched on and off again at once.
         appScope.launch {
             var pendingStart: Job? = null
             combine(
                 // Per server and not the aggregate state: a server has an entry
-                // for as long as it is being kept connected, also while its link
-                // is down between a drop and the next dial. [fgsWant] holds the
-                // service through that instead of stopping it.
+                // for as long as it is being kept connected, from its first dial
+                // on and also while its link is down between a drop and the next
+                // dial. The names are for the notification.
                 serverManager.serverStates,
+                serverManager.servers,
                 meshtastic.activeConnectionState,
                 meshcore.activeConnectionState,
                 meshtastic.autoReconnectPending,
-            ) { servers, mesh, meshCore, meshReconnectPending ->
-                fgsWant(servers.values, mesh, meshCore, meshReconnectPending)
-            }.distinctUntilChanged().collect { want ->
-                when (want) {
+            ) { states, saved, mesh, meshCore, meshReconnectPending ->
+                fgsOrder(states, saved.associate { it.id to it.name }, mesh, meshCore, meshReconnectPending)
+            }.distinctUntilChanged().collect { order ->
+                when (order.want) {
                     FgsWant.START -> {
+                        // Also when the service is up and only its words change:
+                        // a link came up, or the last one went down.
                         pendingStart?.cancel()
                         pendingStart = appScope.launch {
                             delay(FGS_DEBOUNCE_MS)
-                            currentLinkLabel()?.let { label ->
-                                TAKConnectionService.start(this@OmniTAKApp, label)
-                            }
+                            runConnectionService(restart = false)
                         }
                     }
                     FgsWant.STOP -> {
                         pendingStart?.cancel()
                         TAKConnectionService.stop(this@OmniTAKApp)
                     }
-                    FgsWant.HOLD -> {
-                        // The service is left as it is. If it is up for a server
-                        // whose link is down, its notification says that instead
-                        // of "Sharing position" until the next START.
-                        TAKConnectionService.showReconnecting(this@OmniTAKApp, waitingServerNames())
-                    }
+                    FgsWant.HOLD -> { /* leave service state alone */ }
                 }
             }
         }
@@ -327,8 +331,9 @@ class OmniTAKApp : Application() {
     // composition (the bug: rememberCoroutineScope cancels mid-enrollment when
     // the scanner pops, throwing "The coroutine left the composition").
     /**
-     * What the connection service is holding open right now, or null when
-     * nothing needs it. Names the link in the persistent notification.
+     * The link the connection service is holding open right now, or null when
+     * none is up. Names the link in the persistent notification. A server that
+     * is only being dialed is not a link yet ([waitingServerNames]).
      */
     private fun currentLinkLabel(): String? {
         val server = serverManager.connectionState.value as? ConnectionState.Connected
@@ -357,15 +362,29 @@ class OmniTAKApp : Application() {
     )
 
     /**
-     * Start the connection service again if a link is up. Called when the
-     * activity comes to the foreground, the one moment a foreground start is
-     * always allowed: it brings the service back after Android ended it at a
-     * time limit or refused to start it from the background (#223), and lets
-     * it move to the location type right after that permission is granted.
+     * Run the connection service for what is up or being dialed right now: a
+     * link that is up is named in its notification, otherwise the servers that
+     * are being dialed are. Nothing happens when there is neither. [restart]
+     * starts the service even if it is up.
      */
-    fun refreshConnectionService() {
-        currentLinkLabel()?.let { label -> TAKConnectionService.start(this, label) }
+    private fun runConnectionService(restart: Boolean) {
+        val label = currentLinkLabel()
+        if (label != null) {
+            TAKConnectionService.start(this, label)
+        } else {
+            TAKConnectionService.startWaiting(this, waitingServerNames(), restart)
+        }
     }
+
+    /**
+     * Start the connection service again if a link is up or a server is being
+     * dialed. Called when the activity comes to the foreground, the one moment
+     * a foreground start is always allowed: it brings the service back after
+     * Android ended it at a time limit or refused to start it from the
+     * background (#223), and lets it move to the location type right after
+     * that permission is granted.
+     */
+    fun refreshConnectionService() = runConnectionService(restart = true)
 
     internal val appScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
