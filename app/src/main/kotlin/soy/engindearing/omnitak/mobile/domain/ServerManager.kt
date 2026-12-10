@@ -95,6 +95,9 @@ class ServerManager(
     // Per-server connection state, keyed by TAKServer.id. The Servers screen
     // and the map's multi-server indicator read this so every enabled server
     // shows its own live status, not just whichever one is "active".
+    // A server has an entry from connect() to disconnect(id), that is for as
+    // long as it is being kept connected, whatever its link is doing. The
+    // connection service is held while there is one (see fgsWant).
     private val _serverStates = MutableStateFlow<Map<String, ConnectionState>>(emptyMap())
     val serverStates: StateFlow<Map<String, ConnectionState>> = _serverStates.asStateFlow()
 
@@ -166,8 +169,17 @@ class ServerManager(
         connections[server.id] = conn
         stateJobs[server.id] = scope.launch {
             conn.state.collect { state ->
-                _serverStates.update { it + (server.id to state) }
-                recomputeAggregate()
+                // Under the lock, and only while this connection is still the one
+                // being kept: disconnect() drops the connection and its entry under
+                // the same lock, so a collector that was already running when it was
+                // cancelled cannot put the entry back. A leftover entry would hold
+                // the connection service for a server nobody is dialing.
+                synchronized(connectionsLock) {
+                    if (connections[server.id] === conn) {
+                        _serverStates.update { it + (server.id to state) }
+                        recomputeAggregate()
+                    }
+                }
                 // PLI broadcaster lives as long as ≥1 server is connected.
                 if (_connectedServerIds.value.isNotEmpty()) startPliBroadcast()
                 else stopPliBroadcast()
