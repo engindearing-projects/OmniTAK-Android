@@ -326,6 +326,8 @@ class TakRestApiClient(
         if (code !in 200..299) throw ApiException(httpReason(code, body))
         // Best-effort decode; fall back to a synthesized record so the UI
         // gets something back when the server returns 200 with empty body.
+        // The answer carries the mission's token (TAK Server and GoATAK),
+        // which Data Sync keeps with the creator's subscription.
         val parsed = runCatching { parseMissions(body).firstOrNull() }.getOrNull()
         return parsed ?: TakMissionInfo(
             name = name,
@@ -350,9 +352,10 @@ class TakRestApiClient(
         zipBytes: ByteArray,
         filename: String,
         creatorUid: String,
+        contentType: String = ZIP_CONTENT_TYPE,
     ): UploadedPackage {
         val boundary = "omnitak-${java.util.UUID.randomUUID()}"
-        val body = buildMultipartPackage(boundary, filename, zipBytes)
+        val body = buildMultipartPackage(boundary, filename, zipBytes, contentType)
         val (code, response) = httpRequest(
             method = "POST",
             path = "/Marti/sync/missionupload",
@@ -424,18 +427,127 @@ class TakRestApiClient(
      * `PUT /Marti/api/missions/{name}/contents` — attach a previously
      * uploaded data-package hash to the named mission. Mission must
      * already exist; pair with [createMission] + [uploadDataPackage].
+     * [creatorUid] names who added it (TAK Server's change record), and
+     * [missionToken] is the mission's token for one with a password.
      */
-    fun attachHashToMission(missionName: String, hash: String) {
+    fun attachHashToMission(missionName: String, hash: String, creatorUid: String? = null, missionToken: String? = null) {
         val payload = """{"hashes":["${jsonEscape(hash)}"]}""".toByteArray(Charsets.UTF_8)
         val (code, body) = httpRequest(
             method = "PUT",
             path = "/Marti/api/missions/${urlSegment(missionName)}/contents",
-            query = emptyList(),
+            query = listOfNotNull(creatorUid?.takeIf { it.isNotBlank() }?.let { "creatorUid" to it }),
             body = payload,
             contentType = "application/json",
+            headers = missionAuthorization(missionToken),
         )
-        if (code !in 200..299) throw ApiException(httpReason(code, body))
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
     }
+
+    // ------------------------------------------------------------------
+    // Data Sync: one mission, its subscribers, its changes. TAK Server's
+    // MissionApi, which GoATAK and OpenTAKServer follow. A mission with a
+    // password takes its token in `MissionAuthorization: Bearer …` on
+    // every call ([missionToken]); TAK Server answers 403 without it.
+    // ------------------------------------------------------------------
+
+    /** `GET /Marti/api/missions/{name}`: the mission with its markers and files listed. */
+    fun getMission(name: String, missionToken: String? = null): TakMissionDetail {
+        val (code, body) = httpRequest("GET", missionPath(name), emptyList(), null, null, missionAuthorization(missionToken))
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
+        return parseMissionDetail(body) ?: throw ApiException("The server's answer for “$name” held no mission")
+    }
+
+    /** `GET /Marti/api/missions/{name}/cot`: the mission's markers and shapes, each as its own CoT event. */
+    fun getMissionCot(name: String, missionToken: String? = null): List<String> {
+        val (code, body) = httpRequest(
+            "GET", missionPath(name) + "/cot", emptyList(), null, null, missionAuthorization(missionToken),
+            accept = XML_ACCEPT,
+        )
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
+        return MissionXml.splitEvents(body)
+    }
+
+    /** `GET /Marti/api/cot/xml/{uid}`: the latest event the server holds under [uid], or null when it holds none. */
+    fun getCotEvent(uid: String): String? {
+        val (code, body) = httpRequest("GET", "/Marti/api/cot/xml/${urlSegment(uid)}", emptyList(), null, null, accept = XML_ACCEPT)
+        if (code == 404) return null
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
+        return MissionXml.splitEvents(body).firstOrNull()
+    }
+
+    /** `GET /Marti/api/missions/{name}/subscriptions/roles`: who is subscribed, and as what. */
+    fun getMissionSubscribers(name: String, missionToken: String? = null): List<MissionSubscriber> {
+        val (code, body) = httpRequest(
+            "GET", missionPath(name) + "/subscriptions/roles", emptyList(), null, null, missionAuthorization(missionToken),
+        )
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
+        return parseSubscribers(body)
+    }
+
+    /** `GET /Marti/api/missions/{name}/token?password=`: the token a mission's password gets. 403 when it's the wrong one. */
+    fun getMissionToken(name: String, password: String): String {
+        val (code, body) = httpRequest("GET", missionPath(name) + "/token", listOf("password" to password), null, null)
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
+        return parseToken(body) ?: throw ApiException("The server answered with no token")
+    }
+
+    /**
+     * `PUT /Marti/api/missions/{name}/subscription?uid=`: subscribe this device ([clientUid]) to the
+     * mission. [missionToken] is the mission's (from its password) or an invitation's.
+     */
+    fun subscribe(name: String, clientUid: String, missionToken: String? = null): MissionSubscribed {
+        val (code, body) = httpRequest(
+            "PUT", missionPath(name) + "/subscription", listOf("uid" to clientUid), null, null, missionAuthorization(missionToken),
+        )
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
+        return parseSubscribed(body)
+    }
+
+    /** `DELETE /Marti/api/missions/{name}/subscription?uid=`. 404 when this device isn't subscribed. */
+    fun unsubscribe(name: String, clientUid: String, missionToken: String? = null) {
+        val (code, body) = httpRequest(
+            "DELETE", missionPath(name) + "/subscription", listOf("uid" to clientUid), null, null, missionAuthorization(missionToken),
+        )
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
+    }
+
+    /**
+     * `GET /Marti/api/missions/{name}/changes?secago=`: what changed in the last [secondsAgo]
+     * seconds, oldest first. Not squashed, so a marker added and taken out again comes as both.
+     */
+    fun getMissionChanges(name: String, secondsAgo: Long, missionToken: String? = null): List<MissionChange> {
+        val (code, body) = httpRequest(
+            "GET", missionPath(name) + "/changes",
+            listOf("secago" to secondsAgo.coerceAtLeast(1).toString(), "squashed" to "false"),
+            null, null, missionAuthorization(missionToken),
+        )
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
+        return parseChanges(body)
+    }
+
+    /** `DELETE /Marti/api/missions/{name}/invite/clientUid/{uid}`: decline this device's invitation. */
+    fun declineInvitation(name: String, clientUid: String) {
+        val (code, body) = httpRequest(
+            "DELETE", missionPath(name) + "/invite/clientUid/${urlSegment(clientUid)}", emptyList(), null, null,
+        )
+        if (code !in 200..299 && code != 404) throw ApiException(httpReason(code, body), httpCode = code)
+    }
+
+    /**
+     * `DELETE /Marti/api/missions/{name}/contents?uid=|hash=&creatorUid=`: take a marker or shape
+     * ([uid]) or a file ([hash]) out of the mission.
+     */
+    fun removeMissionContent(name: String, uid: String?, hash: String?, creatorUid: String, missionToken: String? = null) {
+        require((uid == null) != (hash == null)) { "a uid or a hash" }
+        val q = listOfNotNull(uid?.let { "uid" to it }, hash?.let { "hash" to it }, "creatorUid" to creatorUid)
+        val (code, body) = httpRequest("DELETE", missionPath(name) + "/contents", q, null, null, missionAuthorization(missionToken))
+        if (code !in 200..299) throw ApiException(httpReason(code, body), httpCode = code)
+    }
+
+    private fun missionPath(name: String) = "/Marti/api/missions/${urlSegment(name)}"
+
+    private fun missionAuthorization(token: String?): Map<String, String> =
+        token?.takeIf { it.isNotBlank() }?.let { mapOf(MISSION_AUTHORIZATION to "Bearer $it") } ?: emptyMap()
 
     // ------------------------------------------------------------------
     // JSON parsing — tolerant of the three envelope shapes.
@@ -451,9 +563,129 @@ class TakRestApiClient(
                 description = o.str("description"),
                 creatorUid = o.str("creatorUid"),
                 keywords = o.strList("keywords"),
-                contentCount = (o["contents"] as? JsonArray)?.size ?: 0,
+                // Its files and its markers and shapes (TAK Server lists the CoT apart, as uids).
+                contentCount = ((o["contents"] as? JsonArray)?.size ?: 0) + ((o["uids"] as? JsonArray)?.size ?: 0),
+                passwordProtected = o.bool("passwordProtected"),
+                inviteOnly = o.bool("inviteOnly"),
+                token = o.str("token"),
             )
         }
+    }
+
+    /** The first mission in a `{data:[…]}` answer (TAK Server's for one mission), with its items and files. */
+    internal fun parseMissionDetail(body: String): TakMissionDetail? {
+        val o = listEnvelope(body)?.firstOrNull() as? JsonObject
+            ?: (runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject)?.let { it["data"] as? JsonObject ?: it }
+            ?: return null
+        val name = o.str("name") ?: return null
+        val items = (o["uids"] as? JsonArray).orEmpty().mapNotNull { el ->
+            val u = el as? JsonObject ?: return@mapNotNull null
+            val uid = u.str("data") ?: return@mapNotNull null
+            val details = u["details"] as? JsonObject
+            val location = details?.get("location") as? JsonObject
+            MissionItemInfo(
+                uid = uid,
+                type = details?.str("type"),
+                callsign = details?.str("callsign"),
+                title = details?.str("title"),
+                lat = location?.double("lat"),
+                lon = location?.double("lon"),
+                creatorUid = u.str("creatorUid"),
+            )
+        }
+        val files = (o["contents"] as? JsonArray).orEmpty().mapNotNull { el ->
+            val c = el as? JsonObject ?: return@mapNotNull null
+            parseFile(c["data"] as? JsonObject ?: c, c.str("creatorUid"))
+        }
+        return TakMissionDetail(
+            name = name,
+            description = o.str("description"),
+            creatorUid = o.str("creatorUid"),
+            createTime = o.str("createTime"),
+            tool = o.str("tool"),
+            keywords = o.strList("keywords"),
+            passwordProtected = o.bool("passwordProtected"),
+            inviteOnly = o.bool("inviteOnly"),
+            defaultRole = parseRole(o["defaultRole"]),
+            items = items,
+            files = files,
+        )
+    }
+
+    /** `{data:[{clientUid, username, role{type, permissions}}]}`. */
+    internal fun parseSubscribers(body: String): List<MissionSubscriber> =
+        listEnvelope(body).orEmpty().mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            MissionSubscriber(
+                clientUid = o.str("clientUid") ?: return@mapNotNull null,
+                username = o.str("username"),
+                role = parseRole(o["role"]),
+            )
+        }
+
+    /** `{data:{clientUid, role, token}}`: the subscription PUT answers this. */
+    internal fun parseSubscribed(body: String): MissionSubscribed {
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject
+        val o = root?.get("data") as? JsonObject ?: root
+        return MissionSubscribed(token = o?.str("token"), role = parseRole(o?.get("role")))
+    }
+
+    /** `{data:"…"}` (`java.lang.String`), or a bare token. */
+    internal fun parseToken(body: String): String? {
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull()
+        val token = when (root) {
+            is JsonObject -> (root["data"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            is kotlinx.serialization.json.JsonPrimitive -> root.contentOrNull
+            else -> body.trim().takeIf { it.isNotEmpty() && it.none { c -> c.isWhitespace() || c == '{' || c == '<' } }
+        }
+        return token?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** `{data:[MissionChange…]}`, oldest first (TAK Server and GoATAK list them newest first). */
+    internal fun parseChanges(body: String): List<MissionChange> =
+        listEnvelope(body).orEmpty().mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val type = o.str("type") ?: return@mapNotNull null
+            val uid = o.str("contentUid")
+            val details = o["details"] as? JsonObject
+            val location = details?.get("location") as? JsonObject
+            MissionChange(
+                type = type,
+                missionName = o.str("missionName"),
+                timestampMs = MissionChange.parseTime(o.str("timestamp")) ?: MissionChange.parseTime(o.str("serverTime")),
+                creatorUid = o.str("creatorUid"),
+                contentUid = uid,
+                item = uid?.let {
+                    MissionItemInfo(
+                        uid = it,
+                        type = details?.str("type"),
+                        callsign = details?.str("callsign"),
+                        title = details?.str("title"),
+                        lat = location?.double("lat"),
+                        lon = location?.double("lon"),
+                        creatorUid = o.str("creatorUid"),
+                    )
+                },
+                file = (o["contentResource"] as? JsonObject)?.let { parseFile(it, null) },
+            )
+        }.sortedBy { it.timestampMs ?: Long.MIN_VALUE }
+
+    private fun parseFile(o: JsonObject, addedBy: String?): MissionFile? {
+        val hash = o.str("hash") ?: return null
+        return MissionFile(
+            hash = hash.lowercase(),
+            name = o.str("name") ?: o.str("filename") ?: hash,
+            mimeType = o.str("mimeType"),
+            size = o.long("size"),
+            submitter = o.str("submitter"),
+            creatorUid = o.str("creatorUid") ?: addedBy,
+            uid = o.str("uid"),
+        )
+    }
+
+    private fun parseRole(el: JsonElement?): MissionRole? {
+        val o = el as? JsonObject ?: return null
+        return MissionRole.of(o.str("type"), o.strList("permissions"))
     }
 
     internal fun parseDataPackages(body: String): List<TakDataPackageInfo> {
@@ -492,7 +724,13 @@ class TakRestApiClient(
             ?: (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toLongOrNull()
 
     private fun JsonObject.strList(key: String): List<String> =
-        (this[key] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+        (this[key] as? JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull } ?: emptyList()
+
+    private fun JsonObject.bool(key: String): Boolean =
+        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.equals("true", ignoreCase = true) == true
+
+    private fun JsonObject.double(key: String): Double? =
+        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
 
     // ------------------------------------------------------------------
     // HTTP + mTLS (HttpsURLConnection, no extra deps).
@@ -509,6 +747,8 @@ class TakRestApiClient(
         query: List<Pair<String, String>>,
         body: ByteArray?,
         contentType: String?,
+        headers: Map<String, String> = emptyMap(),
+        accept: String = "application/json",
     ): Pair<Int, String> {
         val url = URL(baseUrl(path) + encodeQuery(query))
         val conn = (url.openConnection() as HttpsURLConnection).apply {
@@ -517,9 +757,10 @@ class TakRestApiClient(
             requestMethod = method
             doInput = true
             doOutput = body != null
-            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept", accept)
             if (contentType != null) setRequestProperty("Content-Type", contentType)
             authorizationHeader()?.let { setRequestProperty("Authorization", it) }
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
             TakTls.configure(this, server, certVault)
         }
         return try {
@@ -573,6 +814,8 @@ class TakRestApiClient(
         message: String,
         cause: Throwable? = null,
         val detail: String? = null,
+        /** The HTTP status the server answered with, when it answered. */
+        val httpCode: Int? = null,
     ) : Exception(message, cause) {
         /** Whether the enrollment port with credentials could do better than the certificate port did. */
         val allowsCredentialFallback: Boolean
@@ -588,6 +831,12 @@ class TakRestApiClient(
         // multi-MB payloads. Bump the read timeout for those without
         // affecting the snappier list reads.
         private const val WRITE_READ_TIMEOUT_MS = 60_000
+
+        /** The header a mission's token goes in (TAK Server's MissionTokenUtils). */
+        const val MISSION_AUTHORIZATION = "MissionAuthorization"
+        const val ZIP_CONTENT_TYPE = "application/x-zip-compressed"
+        /** TAK Server answers its CoT routes as XML only. */
+        private const val XML_ACCEPT = "application/xml"
 
         // ---- Exposed `internal` for unit-test instrumentation ----
 
@@ -677,13 +926,14 @@ class TakRestApiClient(
             boundary: String,
             filename: String,
             zipBytes: ByteArray,
+            contentType: String = ZIP_CONTENT_TYPE,
         ): ByteArray {
             val crlf = "\r\n"
             val header = StringBuilder()
                 .append("--").append(boundary).append(crlf)
                 .append("Content-Disposition: form-data; name=\"assetfile\"; filename=\"")
-                .append(filename.replace("\"", "")).append('"').append(crlf)
-                .append("Content-Type: application/x-zip-compressed").append(crlf)
+                .append(filename.replace("\"", "").replace("\r", "").replace("\n", "")).append('"').append(crlf)
+                .append("Content-Type: ").append(contentType.filter { it != '\r' && it != '\n' }).append(crlf)
                 .append(crlf)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
@@ -719,6 +969,11 @@ data class TakMissionInfo(
     val creatorUid: String? = null,
     val keywords: List<String> = emptyList(),
     val contentCount: Int = 0,
+    /** Opening it takes its password (or a token), once. */
+    val passwordProtected: Boolean = false,
+    val inviteOnly: Boolean = false,
+    /** The mission's token, when the server gives it: only in the answer to its creation. */
+    val token: String? = null,
 )
 
 data class TakDataPackageInfo(
