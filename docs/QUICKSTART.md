@@ -176,6 +176,21 @@ To remove a package, open **Servers > Data packages** and tap **Remove**: its ma
 
 ---
 
+## Common task: missions (Data Sync)
+
+A mission is a shared set of markers, shapes and files on your TAK server, the way ATAK's Data Sync keeps them. Everyone subscribed to a mission sees what's in it, and anyone allowed to can add to it.
+
+- **Open one.** Open **Mission sync** from the tools menu and tap a mission. You see what it's for, who made it, your role in it, its markers and shapes and its files. A mission with a password asks for it once.
+- **Subscribe.** Tap **Subscribe**: the mission's markers and shapes go on your map, marked as the mission's, and stay up to date as teammates change them. OmniTAK keeps your subscriptions when it restarts and catches up with what changed while you were away. **Unsubscribe** takes them off your map.
+- **Get its files.** Each file has a **Download** button; a data package is imported as above, and any other file is kept under **Servers > Data packages**.
+- **Add to it.** Tap a marker you dropped (or a shape you drew), choose **Add to mission…** and pick the mission. On the mission's own screen, **Add file** uploads a file to it. **Remove** (or **Remove from mission…** on the marker) takes something out of the mission; your own marker stays on your map.
+- **Your role.** Owners and subscribers can add and remove; a read-only subscriber only sees the mission, so OmniTAK hides the buttons that change it.
+- **Invitations.** When a teammate invites you to a mission, OmniTAK asks: **Accept** subscribes you, **Decline** tells the server no.
+
+If a mission is deleted, or you are taken out of it, its markers and shapes leave your map and OmniTAK tells you once.
+
+---
+
 ## What the persistent notification means
 
 While OmniTAK is holding your team connection alive in the background, you will see a small notification in your phone's notification shade that says:
