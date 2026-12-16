@@ -70,6 +70,7 @@ import soy.engindearing.omnitak.mobile.data.Drawing
 import soy.engindearing.omnitak.mobile.data.DrawingKind
 import soy.engindearing.omnitak.mobile.data.GeoMath
 import soy.engindearing.omnitak.mobile.data.LabelSize
+import soy.engindearing.omnitak.mobile.data.ShapeXml
 import soy.engindearing.omnitak.mobile.data.geofence.GeoBounds
 import soy.engindearing.omnitak.mobile.data.geofence.GeofenceDrawings
 import soy.engindearing.omnitak.mobile.data.geofence.GeofenceFraming
@@ -779,7 +780,7 @@ fun MapScreen(
             // Issue #79 — render saved drawings on the globe too (parity with
             // the 2D engine). The in-progress draft lives only during 2D
             // drawing input, so the globe just shows committed shapes.
-            drawings = (if (drawingsVisible) drawings else emptyList()) + geofenceDrawings,
+            drawings = (if (drawingsVisible) drawings.map { it.withNameLabel() } else emptyList()) + geofenceDrawings,
             initialCamera = cesiumSeed,
             // Same control ticks the 2D map uses — make +/- and "center on
             // me" drive the globe (VC 77: buttons did nothing on 3D).
@@ -996,9 +997,12 @@ fun MapScreen(
         )
         // The names of the geofences (#155), written on the north edge of each zone. Over the map, under
         // every control, and they take no touches.
+        // A shape from the team whose name is written on it (<labels_on>) rides the same overlay.
         GeofenceLabelOverlay(
             map = mapboxMap,
-            labels = remember(geofenceDrawings) { GeofenceLabels.of(geofenceDrawings) },
+            labels = remember(geofenceDrawings, drawings, drawingsVisible) {
+                GeofenceLabels.of((if (drawingsVisible) drawings.map { it.withNameLabel() } else emptyList()) + geofenceDrawings)
+            },
             labelFactor = labelFactor,
         )
         // Plugin map overlays on the MAPLIBRE engine. The handle is the live
@@ -2349,6 +2353,7 @@ fun MapScreen(
         if (selectedDrawing != null) {
             soy.engindearing.omnitak.mobile.ui.components.DrawingEditSheet(
                 drawing = selectedDrawing,
+                editable = ShapeXml.canSend(selectedDrawing),
                 onApply = { updated -> app.drawingStore.update(updated) },
                 onMove = {
                     movingDrawingId = selectedDrawing.id
@@ -2356,7 +2361,8 @@ fun MapScreen(
                 },
                 onDelete = {
                     app.drawingStore.remove(selectedDrawing.id)
-                    toast("Deleted ${selectedDrawing.kind.name.lowercase()}")
+                    val kind = soy.engindearing.omnitak.mobile.ui.components.kindTitle(selectedDrawing).lowercase()
+                    toast(if (selectedDrawing.receivedFrom == null) "Deleted $kind" else "Removed the $kind from this map")
                 },
                 onDismiss = { selectedDrawingId = null },
             )

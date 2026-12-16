@@ -854,6 +854,8 @@ class OmniTAKApp : Application() {
             // gateway can push the server picture down to the LoRa mesh. The
             // event is already tagged TAK_SERVER by the inbound path above.
             inboundRelay = { event -> relayInbound(event) },
+            // Shapes teammates draw in ATAK / WebTAK / OmniTAK are drawn from the drawing store.
+            drawingStore = drawingStore,
         )
     }
 
