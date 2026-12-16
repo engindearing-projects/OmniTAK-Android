@@ -101,6 +101,22 @@
                 <data android:scheme="atak" />
                 <data android:scheme="omnitak" />
             </intent-filter>
+            <!-- A TAK data package (.zip) opened from Files or another app, or shared to
+                 OmniTAK from a share sheet: imported like the Servers tab's Import data
+                 package. Matched by type: content URIs carry no file name to match on. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+            </intent-filter>
         </activity>
 
         <service

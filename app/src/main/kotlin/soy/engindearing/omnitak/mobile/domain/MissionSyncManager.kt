@@ -29,6 +29,11 @@ class MissionSyncManager(
     private val serverManager: ServerManager,
     private val certVault: CertVault?,
 ) {
+    private companion object {
+        /** The most a download may be: as much as a data package may unpack to. */
+        val MAX_DOWNLOAD_BYTES = DataPackageZip.Limits().maxTotalBytes
+        const val FREE_SPACE_MARGIN = 64L * 1024 * 1024
+    }
 
     private val _sessions = MutableStateFlow<List<ServerSyncSession>>(emptyList())
     val sessions: StateFlow<List<ServerSyncSession>> = _sessions.asStateFlow()
@@ -44,7 +49,7 @@ class MissionSyncManager(
      * client certificate, or with a stored username and password, which
      * reach the API through the enrollment port (iOS #169 parity).
      */
-    private fun enabledServers(): List<TAKServer> =
+    internal fun enabledServers(): List<TAKServer> =
         serverManager.servers.value.filter {
             it.enabled && it.useTLS && (it.certificateName != null || it.hasStoredCredentials)
         }
@@ -102,12 +107,13 @@ class MissionSyncManager(
                     client.connect()
                     client.uploadDataPackage(zipBytes, filename, creatorUid)
                 }
-                val hash = attempt.getOrNull()
-                if (hash != null) {
+                val uploaded = attempt.getOrNull()
+                if (uploaded != null) {
                     return@withContext UploadOutcome.Hash(
-                        hash = hash,
+                        hash = uploaded.hash,
                         serverId = server.id,
                         serverName = server.name,
+                        url = uploaded.url,
                     )
                 }
             }
@@ -121,6 +127,29 @@ class MissionSyncManager(
             UploadOutcome.Failed(
                 reason = lastFailure?.message ?: "All ${candidates.size} server(s) refused the upload"
             )
+        }
+    }
+
+    /**
+     * [uploadDataPackage] to one server, [serverId], for sending to chosen people: as ATAK does,
+     * the package is then marked `private`, so the server lists it to the one who sent it only
+     * (best effort: a server that refuses the mark still holds the package).
+     */
+    suspend fun uploadPackageForPeople(
+        serverId: String,
+        zipBytes: ByteArray,
+        filename: String,
+        creatorUid: String,
+    ): UploadOutcome {
+        val sv = enabledServers().firstOrNull { it.id == serverId } ?: return UploadOutcome.NoServer
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val client = TakRestApiClient(sv, certVault)
+                client.connect()
+                val uploaded = client.uploadDataPackage(zipBytes, filename, creatorUid)
+                runCatching { client.setTool(uploaded.hash, "private") }
+                UploadOutcome.Hash(uploaded.hash, sv.id, sv.name, uploaded.url)
+            }.getOrElse { UploadOutcome.Failed(it.message ?: it.javaClass.simpleName) }
         }
     }
 
@@ -170,6 +199,33 @@ class MissionSyncManager(
         }
         if (result.isSuccess) refresh(serverId)
         return result
+    }
+
+    /**
+     * Fetch the file with SHA-256 [hash] from the server [serverId] (`/Marti/sync/content?hash=`)
+     * into [dest], kept only when it hashes to [hash] and, when [expectedSize] is given, has that
+     * many bytes. The server must be one Mission Sync can reach: enabled, TLS, and with a client
+     * certificate or a stored login.
+     */
+    suspend fun fetchByHash(serverId: String, hash: String, expectedSize: Long?, dest: java.io.File): FetchOutcome {
+        val sv = serverManager.servers.value.firstOrNull { it.id == serverId }
+            ?: return FetchOutcome.Failed("that server is no longer in the list")
+        if (sv !in enabledServers()) {
+            return FetchOutcome.Failed("${sv.name} lends files only over TLS, with a client certificate or a login, and it isn't set up that way here")
+        }
+        if (expectedSize != null && dest.parentFile?.usableSpace?.let { it in 0 until expectedSize + FREE_SPACE_MARGIN } == true) {
+            return FetchOutcome.Failed("there isn't room for it on this phone")
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val client = TakRestApiClient(sv, certVault)
+                client.connect()
+                when (val r = client.downloadContent(hash, expectedSize, MAX_DOWNLOAD_BYTES, dest)) {
+                    is soy.engindearing.omnitak.mobile.data.HashedDownload.Outcome.Ok -> FetchOutcome.Ok(r.size)
+                    is soy.engindearing.omnitak.mobile.data.HashedDownload.Outcome.Refused -> FetchOutcome.Failed(r.reason)
+                }
+            }.getOrElse { FetchOutcome.Failed(it.message ?: it.javaClass.simpleName) }
+        }
     }
 
     /** Refresh a single server (tap-to-retry on its row). */
@@ -267,7 +323,14 @@ data class AggregatedPackage(
  * juggling at the UI layer.
  */
 sealed interface UploadOutcome {
-    data class Hash(val hash: String, val serverId: String, val serverName: String) : UploadOutcome
+    /** [url] is the package's address as the server answered the upload, when it gave one. */
+    data class Hash(val hash: String, val serverId: String, val serverName: String, val url: String? = null) : UploadOutcome
     data object NoServer : UploadOutcome
     data class Failed(val reason: String) : UploadOutcome
+}
+
+/** Result of [MissionSyncManager.fetchByHash]. */
+sealed interface FetchOutcome {
+    data class Ok(val size: Long) : FetchOutcome
+    data class Failed(val reason: String) : FetchOutcome
 }

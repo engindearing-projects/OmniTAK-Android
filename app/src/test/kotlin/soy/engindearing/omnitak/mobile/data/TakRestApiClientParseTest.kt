@@ -62,4 +62,23 @@ class TakRestApiClientParseTest {
         // an entry missing the required key is skipped, not fatal
         assertTrue(client.parseMissions("""{"data":[{"description":"no name"}]}""").isEmpty())
     }
+
+    @Test
+    fun `a missionupload answer is the package's address when it is one`() {
+        val url = "https://tak.example:8443/Marti/sync/content?hash=abc"
+        assertEquals(url, TakRestApiClient.packageUrl("$url\n"))
+        assertEquals("abc", TakRestApiClient.extractHash(url))
+        assertEquals(null, TakRestApiClient.packageUrl("Hash: abc"))
+        assertEquals(null, TakRestApiClient.packageUrl("ftp://tak.example/x"))
+        assertEquals(null, TakRestApiClient.packageUrl("https:///nohost"))
+        assertEquals(null, TakRestApiClient.packageUrl("https://a b"))
+    }
+
+    @Test
+    fun `the upload's hash is the package's SHA-256 in lower-case hex`() {
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            TakRestApiClient.sha256Hex(ByteArray(0)),
+        )
+    }
 }

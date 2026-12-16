@@ -338,30 +338,86 @@ class TakRestApiClient(
 
     /**
      * `POST /Marti/sync/missionupload` — multipart upload of a TAK
-     * Mission Package (.zip). Returns the server's SHA-256 hash from
+     * Mission Package (.zip), in ATAK's form: the package's SHA-256 as
+     * `hash`, then `filename` and `creatorUid` (ATAK-CIV's commoncommo,
+     * MissionPackageManager). Returns the server's SHA-256 hash from
      * the plain-text response (`https://server/Marti/sync/content?hash=…`,
-     * or fall back to `hash=…` token form for older Marti builds).
+     * or fall back to `hash=…` token form for older Marti builds), and
+     * that response as the package's address when it is one: the address
+     * ATAK hands the people it sends a package to.
      */
     fun uploadDataPackage(
         zipBytes: ByteArray,
         filename: String,
         creatorUid: String,
-    ): String {
+    ): UploadedPackage {
         val boundary = "omnitak-${java.util.UUID.randomUUID()}"
         val body = buildMultipartPackage(boundary, filename, zipBytes)
         val (code, response) = httpRequest(
             method = "POST",
             path = "/Marti/sync/missionupload",
             query = listOf(
-                "creatorUid" to creatorUid,
+                "hash" to sha256Hex(zipBytes),
                 "filename" to filename,
+                "creatorUid" to creatorUid,
             ),
             body = body,
             contentType = "multipart/form-data; boundary=$boundary",
         )
         if (code !in 200..299) throw ApiException(httpReason(code, response))
-        return extractHash(response)
+        val hash = extractHash(response)
             ?: throw ApiException("Server accepted upload but returned no hash: ${response.take(120)}")
+        return UploadedPackage(hash = hash, url = packageUrl(response))
+    }
+
+    /**
+     * `PUT /Marti/api/sync/metadata/{hash}/tool` — mark a package `private` (sent to chosen
+     * people, so not listed to everyone) or `public`, as ATAK does after its upload (ATAK-CIV's
+     * commoncommo, MissionPackageManager's TOOLSET step: text/plain body).
+     */
+    fun setTool(hash: String, tool: String) {
+        val (code, body) = httpRequest(
+            method = "PUT",
+            path = "/Marti/api/sync/metadata/${urlSegment(hash)}/tool",
+            query = emptyList(),
+            body = tool.toByteArray(Charsets.UTF_8),
+            contentType = "text/plain",
+        )
+        if (code !in 200..299) throw ApiException(httpReason(code, body))
+    }
+
+    /**
+     * `GET /Marti/sync/content?hash=…` — a file the server holds, fetched by its SHA-256 into
+     * [dest] and kept only when it hashes to [hash] and, when [expectedSize] is given, is that many
+     * bytes long ([HashedDownload]). Never more than [maxBytes] are read. Throws [ApiException] when
+     * the server doesn't answer with the file. Blocking; call on IO.
+     */
+    fun downloadContent(hash: String, expectedSize: Long?, maxBytes: Long, dest: java.io.File): HashedDownload.Outcome {
+        val path = "/Marti/sync/content"
+        val url = URL(baseUrl(path) + encodeQuery(listOf("hash" to hash)))
+        val conn = (url.openConnection() as HttpsURLConnection).apply {
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = WRITE_READ_TIMEOUT_MS
+            requestMethod = "GET"
+            authorizationHeader()?.let { setRequestProperty("Authorization", it) }
+            TakTls.configure(this, server, certVault)
+        }
+        return try {
+            conn.connect()
+            val code = conn.responseCode
+            if (code != 200) {
+                val text = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(200) } ?: ""
+                throw ApiException(httpReason(code, text))
+            }
+            conn.inputStream.use { HashedDownload.copy(it, dest, hash, expectedSize, maxBytes) }
+        } catch (e: ApiException) {
+            throw e
+        } catch (t: Throwable) {
+            dest.delete()
+            throw transportFailure("GET $path", t)
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /**
@@ -536,6 +592,21 @@ class TakRestApiClient(
         // ---- Exposed `internal` for unit-test instrumentation ----
 
         /**
+         * The package's address in a missionupload answer: the answer itself when it is an http
+         * or https URL, as TAK Server and GoATAK answer. Null otherwise.
+         */
+        internal fun packageUrl(body: String): String? {
+            val trimmed = body.trim()
+            if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+            val url = runCatching { URL(trimmed) }.getOrNull() ?: return null
+            if (url.protocol != "https" && url.protocol != "http") return null
+            return if (url.host.isNullOrEmpty()) null else trimmed
+        }
+
+        internal fun sha256Hex(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        /**
          * Marti `missionupload` returns a URL like
          * `https://server/Marti/sync/content?hash=ABC123…` on success.
          * Older builds emit `Hash: ABC123` headers — handle both.
@@ -657,3 +728,6 @@ data class TakDataPackageInfo(
     val size: Long = 0L,
     val submitter: String? = null,
 )
+
+/** A package [TakRestApiClient.uploadDataPackage] put on the server: its hash, and its address when the server gave one. */
+data class UploadedPackage(val hash: String, val url: String?)
