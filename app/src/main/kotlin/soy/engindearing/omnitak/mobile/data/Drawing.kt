@@ -21,7 +21,39 @@ data class Drawing(
     val fillAlpha: Float = DEFAULT_FILL_ALPHA,
     /** A name to write on the map at a point, for the shapes the app draws itself (geofences). Null for none. */
     val label: DrawingLabel? = null,
+    /**
+     * The TAK server a shape drawn by a teammate (ATAK, WebTAK, another OmniTAK) came through; null for a
+     * drawing made on this phone. Only this phone's own drawings tell the team when they are deleted.
+     */
+    val receivedFrom: String? = null,
+    /**
+     * The CoT type the drawing travels as when its [kind] alone doesn't say ([ShapeXml.typeOf]): a rectangle
+     * (`u-d-r`), or an ellipse (`u-d-c-e`) or a route (`b-m-r`) drawn here as its outline. Null for the usual
+     * line or polygon (`u-d-f`) and circle (`u-d-c-c`).
+     */
+    val cotType: String? = null,
+    /** Whether [name] is written on the map at the shape: the CoT `<labels_on>` of a shape from the team. */
+    val labelsOn: Boolean = false,
 ) {
+    /**
+     * This drawing with its [name] written on the map ([label]) when [labelsOn] asks for it and it has no label
+     * of its own: at the middle of a line, the middle of the box round a polygon, the centre of a circle.
+     */
+    fun withNameLabel(): Drawing {
+        if (!labelsOn || label != null || name.isBlank() || points.isEmpty()) return this
+        val at = when (kind) {
+            DrawingKind.CIRCLE -> points[0]
+            DrawingKind.LINE -> if (points.size < 2) points[0] else {
+                val i = (points.size - 1) / 2
+                ((points[i].first + points[i + 1].first) / 2) to ((points[i].second + points[i + 1].second) / 2)
+            }
+            DrawingKind.POLYGON ->
+                ((points.minOf { it.first } + points.maxOf { it.first }) / 2) to
+                    ((points.minOf { it.second } + points.maxOf { it.second }) / 2)
+        }
+        return copy(label = DrawingLabel(name, at.first, at.second))
+    }
+
     companion object {
         const val DEFAULT_FILL_ALPHA = 0.3f
     }

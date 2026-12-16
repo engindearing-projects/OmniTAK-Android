@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import soy.engindearing.omnitak.mobile.data.Drawing
 import soy.engindearing.omnitak.mobile.data.DrawingKind
+import soy.engindearing.omnitak.mobile.data.ShapeXml
 
 /**
  * Issue #76 — edit / move / delete a placed drawing (parity with the marker
@@ -49,11 +50,16 @@ import soy.engindearing.omnitak.mobile.data.DrawingKind
  * "Move" dismisses the sheet and flips the caller into a drag mode; the actual
  * translation happens on the map surface so the operator sees the shape track
  * their finger.
+ *
+ * A shape from the team that is drawn here only as its outline (an ellipse or a
+ * route, [editable] false) can't be changed or sent back; the sheet offers only
+ * to take it off this map.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DrawingEditSheet(
     drawing: Drawing,
+    editable: Boolean = true,
     onApply: (Drawing) -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
@@ -80,19 +86,30 @@ fun DrawingEditSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                kindTitle(drawing.kind),
+                kindTitle(drawing),
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White,
             )
-            Text(
+            if (editable) Text(
                 "${drawing.points.size} point${if (drawing.points.size == 1) "" else "s"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.7f),
                 fontFamily = FontFamily.Monospace,
             )
 
+            if (!editable) {
+                if (drawing.name.isNotBlank()) {
+                    Text(drawing.name, style = MaterialTheme.typography.bodyLarge, color = Color.White)
+                }
+                Text(
+                    "Drawn by a teammate and shown here as its outline, so it can't be edited on this phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.7f),
+                )
+            }
+
             // -------- Name --------
-            TextField(
+            if (editable) TextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("Label (optional)") },
@@ -101,12 +118,12 @@ fun DrawingEditSheet(
             )
 
             // -------- Color --------
-            Text(
+            if (editable) Text(
                 "Color",
                 style = MaterialTheme.typography.labelLarge,
                 color = Color(0xFF00E5FF),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (editable) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DRAWING_PALETTE.forEach { hex ->
                     val selected = hex.equals(colorHex, ignoreCase = true)
                     Box(
@@ -132,7 +149,7 @@ fun DrawingEditSheet(
                         onDismiss()
                     },
                 ) { Text("Delete", color = Color(0xFFFF3B30)) }
-                OutlinedButton(
+                if (editable) OutlinedButton(
                     onClick = {
                         // Persist any pending rename / recolor before handing
                         // off to the on-map move so edits aren't lost.
@@ -148,7 +165,7 @@ fun DrawingEditSheet(
                     )
                     Text("  Move", color = Color(0xFF00E5FF))
                 }
-                Button(
+                if (editable) Button(
                     onClick = {
                         onApply(drawing.copy(name = name, colorHex = colorHex))
                         onDismiss()
@@ -164,10 +181,16 @@ fun DrawingEditSheet(
     }
 }
 
-private fun kindTitle(kind: DrawingKind): String = when (kind) {
-    DrawingKind.LINE -> "Line"
-    DrawingKind.POLYGON -> "Polygon"
-    DrawingKind.CIRCLE -> "Circle"
+/** What a drawing is, as the sheet's title and the map's messages name it. */
+internal fun kindTitle(drawing: Drawing): String = when (ShapeXml.typeOf(drawing)) {
+    ShapeXml.TYPE_RECTANGLE -> "Rectangle"
+    ShapeXml.TYPE_ELLIPSE -> "Ellipse"
+    ShapeXml.TYPE_ROUTE -> "Route"
+    else -> when (drawing.kind) {
+        DrawingKind.LINE -> "Line"
+        DrawingKind.POLYGON -> "Polygon"
+        DrawingKind.CIRCLE -> "Circle"
+    }
 }
 
 /** Common tactical drawing colors. First entry matches the drawing default. */

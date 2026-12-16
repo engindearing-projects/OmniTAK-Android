@@ -70,6 +70,7 @@ import soy.engindearing.omnitak.mobile.data.Drawing
 import soy.engindearing.omnitak.mobile.data.DrawingKind
 import soy.engindearing.omnitak.mobile.data.GeoMath
 import soy.engindearing.omnitak.mobile.data.LabelSize
+import soy.engindearing.omnitak.mobile.data.ShapeXml
 import soy.engindearing.omnitak.mobile.data.geofence.GeoBounds
 import soy.engindearing.omnitak.mobile.data.geofence.GeofenceDrawings
 import soy.engindearing.omnitak.mobile.data.geofence.GeofenceFraming
@@ -77,6 +78,7 @@ import soy.engindearing.omnitak.mobile.data.geofence.LatLon
 import soy.engindearing.omnitak.mobile.domain.NotificationPermission
 import soy.engindearing.omnitak.mobile.domain.GeofenceNotifier
 import soy.engindearing.omnitak.mobile.domain.ConnectionState
+import soy.engindearing.omnitak.mobile.domain.CotBuilders
 import soy.engindearing.omnitak.mobile.domain.ServerHealthProjection
 import soy.engindearing.omnitak.mobile.i18n.Loc
 import soy.engindearing.omnitak.mobile.ui.components.ATAKStatusBar
@@ -425,6 +427,21 @@ fun MapScreen(
 
     fun toast(msg: String) {
         scope.launch { snackbar.showSnackbar(msg, withDismissAction = true) }
+    }
+
+    // A drawing goes to the team as the CoT shape ATAK and WebTAK draw (ShapeXml): when it is drawn and
+    // again whenever it changes, under its own uid. Best-effort, like a marker: with no server up it stays
+    // on this map. A shape drawn only as an outline here (an ellipse, a route) is never sent.
+    fun sendDrawing(drawing: Drawing) {
+        val xml = ShapeXml.build(drawing) ?: return
+        scope.launch { runCatching { app.serverManager.sendCoT(xml) } }
+    }
+
+    // ATAK's delete for a drawing made on this phone; a teammate's drawing only leaves this map.
+    fun sendDrawingDeleted(drawing: Drawing) {
+        if (drawing.receivedFrom != null) return
+        val xml = CotBuilders.buildDeleteEvent(targetUid = drawing.id, targetType = ShapeXml.typeOf(drawing))
+        scope.launch { runCatching { app.serverManager.sendCoT(xml) } }
     }
 
     // #280: upload, rehearsal, survey, circle and orbit count the cruise altitude from the vehicle's altitude above
@@ -779,7 +796,7 @@ fun MapScreen(
             // Issue #79 — render saved drawings on the globe too (parity with
             // the 2D engine). The in-progress draft lives only during 2D
             // drawing input, so the globe just shows committed shapes.
-            drawings = (if (drawingsVisible) drawings else emptyList()) + geofenceDrawings,
+            drawings = (if (drawingsVisible) drawings.map { it.withNameLabel() } else emptyList()) + geofenceDrawings,
             initialCamera = cesiumSeed,
             // Same control ticks the 2D map uses — make +/- and "center on
             // me" drive the globe (VC 77: buttons did nothing on 3D).
@@ -996,9 +1013,12 @@ fun MapScreen(
         )
         // The names of the geofences (#155), written on the north edge of each zone. Over the map, under
         // every control, and they take no touches.
+        // A shape from the team whose name is written on it (<labels_on>) rides the same overlay.
         GeofenceLabelOverlay(
             map = mapboxMap,
-            labels = remember(geofenceDrawings) { GeofenceLabels.of(geofenceDrawings) },
+            labels = remember(geofenceDrawings, drawings, drawingsVisible) {
+                GeofenceLabels.of((if (drawingsVisible) drawings.map { it.withNameLabel() } else emptyList()) + geofenceDrawings)
+            },
             labelFactor = labelFactor,
         )
         // Plugin map overlays on the MAPLIBRE engine. The handle is the live
@@ -1438,7 +1458,12 @@ fun MapScreen(
             drawing = movingDrawingId?.let { id -> drawings.firstOrNull { it.id == id } },
             mapboxMap = mapboxMap,
             onMoved = { moved -> app.drawingStore.update(moved) },
-            onDone = { movingDrawingId = null },
+            onDone = {
+                // Sent once, where it was let go, not on every step of the drag.
+                movingDrawingId?.let { id -> app.drawingStore.drawings.value.firstOrNull { it.id == id } }
+                    ?.let { sendDrawing(it) }
+                movingDrawingId = null
+            },
         )
 
         // (The "N selected" pill is in the column of pills at the top right, above.)
@@ -1572,31 +1597,37 @@ fun MapScreen(
                     // 2) Drawings: project selection UUIDs back to the
                     //    drawing.id String via the side-map built when
                     //    we adapted Drawings → LassoDrawings.
-                    val deletedDrawings = lassoSelection.drawingIDs
+                    val deletedDrawingIds = lassoSelection.drawingIDs
                         .mapNotNull { lassoDrawingIdMap[it] }
-                    deletedDrawings.forEach { app.drawingStore.remove(it) }
-                    // 3) Broadcast — for each deleted marker, fire a
-                    //    t-x-d-d tombstone on the active server so
-                    //    other EUDs propagate the removal. Best-effort:
-                    //    if the connection is down the local removal
-                    //    still stands.
+                        .toSet()
+                    val deletedDrawings = app.drawingStore.drawings.value
+                        .filter { it.id in deletedDrawingIds }
+                    deletedDrawings.forEach { app.drawingStore.remove(it.id) }
+                    // 3) Broadcast — for each deleted marker this phone
+                    //    sent, fire a t-x-d-d tombstone (ATAK's form) on
+                    //    the active server so other EUDs propagate the
+                    //    removal. A teammate's marker or drawing only
+                    //    leaves this map. Best-effort: if the connection
+                    //    is down the local removal still stands.
+                    val toBroadcast = toRemove.filter {
+                        soy.engindearing.omnitak.mobile.domain.ContactStore.sentFromHere(it)
+                    }
                     scope.launch {
-                        // Tombstones go out under the same persisted EUD
-                        // UID as PPLI/chat/markers — not the callsign.
-                        val senderUid = app.userPrefsStore.ensureSelfUid()
-                        toRemove.forEach { e ->
-                            val xml = soy.engindearing.omnitak.mobile.domain.CotBuilders
-                                .buildDeleteEvent(targetUid = e.uid, senderUid = senderUid)
+                        toBroadcast.forEach { e ->
+                            val xml = CotBuilders.buildDeleteEvent(targetUid = e.uid, targetType = e.type)
                             runCatching { app.serverManager.sendCoT(xml) }
                         }
                     }
+                    deletedDrawings.forEach { sendDrawingDeleted(it) }
                     lassoService.clear()
                     lassoActionsOpen = false
                     val drawingNote = if (deletedDrawings.isNotEmpty())
                         " + ${deletedDrawings.size} drawing(s)" else ""
+                    val broadcastNote = if (toBroadcast.isNotEmpty() || deletedDrawings.any { it.receivedFrom == null })
+                        " + broadcast" else ""
                     toast(
                         if (toRemove.size == targetEvents.size)
-                            "Deleted ${toRemove.size} marker(s)$drawingNote + broadcast"
+                            "Deleted ${toRemove.size} marker(s)$drawingNote$broadcastNote"
                         else
                             "Deleted ${toRemove.size}/$n (self skipped)$drawingNote"
                     )
@@ -2139,6 +2170,12 @@ fun MapScreen(
             onDelete = editingMarker?.let {
                 {
                     app.contactStore.remove(it.uid)
+                    // A marker this phone sent tells the team it's gone (ATAK's delete); a teammate's
+                    // marker only leaves this map.
+                    if (soy.engindearing.omnitak.mobile.domain.ContactStore.sentFromHere(it)) {
+                        val xml = CotBuilders.buildDeleteEvent(targetUid = it.uid, targetType = it.type)
+                        scope.launch { runCatching { app.serverManager.sendCoT(xml) } }
+                    }
                     toast("Deleted marker “${it.callsign ?: it.uid}”")
                     markerSheetLatLng = null
                     editingMarker = null
@@ -2349,14 +2386,22 @@ fun MapScreen(
         if (selectedDrawing != null) {
             soy.engindearing.omnitak.mobile.ui.components.DrawingEditSheet(
                 drawing = selectedDrawing,
-                onApply = { updated -> app.drawingStore.update(updated) },
+                editable = ShapeXml.canSend(selectedDrawing),
+                onApply = { updated ->
+                    val before = app.drawingStore.drawings.value.firstOrNull { it.id == updated.id }
+                    app.drawingStore.update(updated)
+                    // Sent when something changed (Move saves the sheet as it is first).
+                    if (before != null && before != updated) sendDrawing(updated)
+                },
                 onMove = {
                     movingDrawingId = selectedDrawing.id
                     toast("Drag the ${selectedDrawing.kind.name.lowercase()} to move it")
                 },
                 onDelete = {
                     app.drawingStore.remove(selectedDrawing.id)
-                    toast("Deleted ${selectedDrawing.kind.name.lowercase()}")
+                    sendDrawingDeleted(selectedDrawing)
+                    val kind = soy.engindearing.omnitak.mobile.ui.components.kindTitle(selectedDrawing).lowercase()
+                    toast(if (selectedDrawing.receivedFrom == null) "Deleted $kind" else "Removed the $kind from this map")
                 },
                 onDismiss = { selectedDrawingId = null },
             )
@@ -2404,13 +2449,14 @@ fun MapScreen(
                             DrawingKind.CIRCLE -> 2
                         }
                         if (drawingPoints.size >= minPts) {
-                            app.drawingStore.add(
-                                Drawing(
-                                    id = "draw-${System.currentTimeMillis()}",
-                                    kind = drawingKind!!,
-                                    points = drawingPoints.map { it.latitude to it.longitude },
-                                )
+                            val drawing = Drawing(
+                                // The uid it goes to the team under: unique across every device.
+                                id = java.util.UUID.randomUUID().toString(),
+                                kind = drawingKind!!,
+                                points = drawingPoints.map { it.latitude to it.longitude },
                             )
+                            app.drawingStore.add(drawing)
+                            sendDrawing(drawing)
                             toast("Saved ${drawingKind!!.name.lowercase()}")
                         } else {
                             toast("Need at least $minPts points")
