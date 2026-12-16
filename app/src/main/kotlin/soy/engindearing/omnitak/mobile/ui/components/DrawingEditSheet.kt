@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import soy.engindearing.omnitak.mobile.data.Drawing
 import soy.engindearing.omnitak.mobile.data.DrawingKind
 import soy.engindearing.omnitak.mobile.data.ShapeXml
+import soy.engindearing.omnitak.mobile.i18n.Loc
 
 /**
  * Issue #76 — edit / move / delete a placed drawing (parity with the marker
@@ -64,6 +65,12 @@ fun DrawingEditSheet(
     onMove: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
+    /** Data Sync: the subscribed missions this drawing is in. */
+    missionNames: List<String> = emptyList(),
+    /** Data Sync: when non-null, "Add to mission…" (drawn on this phone, and a mission it may add to). */
+    onAddToMission: (() -> Unit)? = null,
+    /** Data Sync: when non-null, "Remove from mission…" (in a mission this phone may change). */
+    onRemoveFromMission: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState()
     var name by remember(drawing.id) { mutableStateOf(drawing.name) }
@@ -176,6 +183,31 @@ fun DrawingEditSheet(
                         contentColor = Color.Black,
                     ),
                 ) { Text("Save") }
+            }
+
+            // -------- Data Sync --------
+            if (missionNames.isNotEmpty()) {
+                Text(
+                    Loc.t("mission.in", missionNames.joinToString(", ")),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.7f),
+                )
+            }
+            if (onAddToMission != null || onRemoveFromMission != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    onAddToMission?.let { add ->
+                        OutlinedButton(onClick = {
+                            add()
+                            onDismiss()
+                        }) { Text(Loc.t("mission.add"), color = Color(0xFF00E5FF)) }
+                    }
+                    onRemoveFromMission?.let { remove ->
+                        OutlinedButton(onClick = {
+                            remove()
+                            onDismiss()
+                        }) { Text(Loc.t("mission.removeFrom"), color = Color(0xFFFF3B30)) }
+                    }
+                }
             }
         }
     }

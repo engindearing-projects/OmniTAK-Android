@@ -393,6 +393,10 @@ fun MapScreen(
     // as a distinct cyan ring + callsign label, above the aircraft circle.
     val droneForMap = if (droneState.hasFix()) droneState else null
     val drawings by app.drawingStore.drawings.collectAsState()
+    // Data Sync: the missions this phone follows, for Add to mission / Remove from mission on the
+    // marker and drawing sheets; the picker lists them for the item in hand.
+    val missionSubs by app.missionSubscriptions.subscriptions.collectAsState()
+    var missionAction by remember { mutableStateOf<MissionItemAction?>(null) }
     // The operator's geofences (#155). What they draw on the map is the same list for both engines:
     // transient drawings with reserved ids, never in the drawing store.
     val geofences by app.geofenceStore.geofences.collectAsState()
@@ -2314,6 +2318,48 @@ fun MapScreen(
                     editingMarker = null
                 }
             },
+            missionNames = editingMarker?.let { mk -> missionSubs.filter { mk.uid in it.items }.map { it.name } }.orEmpty(),
+            // Data Sync: a marker made on this phone can go into a mission it may add to.
+            onAddToMission = editingMarker
+                ?.takeIf { mk ->
+                    soy.engindearing.omnitak.mobile.domain.ContactStore.sentFromHere(mk) &&
+                        missionSubs.any { it.canWrite && mk.uid !in it.items }
+                }
+                ?.let { mk ->
+                    {
+                        missionAction = MissionItemAction(
+                            uid = mk.uid,
+                            title = mk.callsign ?: mk.uid,
+                            // Sent afresh: its time is now, and it stays on the mission's maps an hour, as a dropped marker does.
+                            xml = CotBuilders.rebuildEvent(
+                                mk.copy(timeIso = null, staleIso = null),
+                                destUids = emptyList(),
+                                staleSecondsIfUnset = CotBuilders.MARKER_STALE_SECONDS,
+                            ),
+                            info = soy.engindearing.omnitak.mobile.data.MissionItemInfo(
+                                uid = mk.uid, type = mk.type, callsign = mk.callsign, lat = mk.lat, lon = mk.lon,
+                            ),
+                            remove = false,
+                        )
+                        markerSheetLatLng = null
+                        editingMarker = null
+                    }
+                },
+            onRemoveFromMission = editingMarker
+                ?.takeIf { mk -> missionSubs.any { it.canWrite && mk.uid in it.items } }
+                ?.let { mk ->
+                    {
+                        missionAction = MissionItemAction(
+                            uid = mk.uid,
+                            title = mk.callsign ?: mk.uid,
+                            xml = null,
+                            info = soy.engindearing.omnitak.mobile.data.MissionItemInfo(uid = mk.uid),
+                            remove = true,
+                        )
+                        markerSheetLatLng = null
+                        editingMarker = null
+                    }
+                },
             onDismiss = {
                 markerSheetLatLng = null
                 editingMarker = null
@@ -2500,6 +2546,87 @@ fun MapScreen(
                     toast(if (selectedDrawing.receivedFrom == null) "Deleted $kind" else "Removed the $kind from this map")
                 },
                 onDismiss = { selectedDrawingId = null },
+                missionNames = missionSubs.filter { selectedDrawing.id in it.items }.map { it.name },
+                // Data Sync: a shape drawn on this phone can go into a mission it may add to.
+                onAddToMission = selectedDrawing
+                    .takeIf { d ->
+                        d.receivedFrom == null && ShapeXml.canSend(d) && missionSubs.any { it.canWrite && d.id !in it.items }
+                    }
+                    ?.let { d ->
+                        val xml = ShapeXml.build(d)
+                        if (xml == null) null else {
+                            {
+                                missionAction = MissionItemAction(
+                                    uid = d.id,
+                                    title = d.name.ifBlank { soy.engindearing.omnitak.mobile.ui.components.kindTitle(d) },
+                                    xml = xml,
+                                    info = soy.engindearing.omnitak.mobile.data.MissionItemInfo(
+                                        uid = d.id,
+                                        type = ShapeXml.typeOf(d),
+                                        callsign = d.name.ifBlank { null },
+                                        lat = d.points.firstOrNull()?.first,
+                                        lon = d.points.firstOrNull()?.second,
+                                    ),
+                                    remove = false,
+                                )
+                            }
+                        }
+                    },
+                onRemoveFromMission = if (missionSubs.any { it.canWrite && selectedDrawing.id in it.items }) {
+                    {
+                        missionAction = MissionItemAction(
+                            uid = selectedDrawing.id,
+                            title = selectedDrawing.name.ifBlank { soy.engindearing.omnitak.mobile.ui.components.kindTitle(selectedDrawing) },
+                            xml = null,
+                            info = soy.engindearing.omnitak.mobile.data.MissionItemInfo(uid = selectedDrawing.id),
+                            remove = true,
+                        )
+                    }
+                } else null,
+            )
+        }
+
+        // Data Sync: pick the mission a marker or shape goes into, or comes out of.
+        missionAction?.let { action ->
+            val targets = missionSubs.filter { it.canWrite && (action.uid in it.items) == action.remove }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { missionAction = null },
+                title = {
+                    androidx.compose.material3.Text(Loc.t(if (action.remove) "mission.removeFrom.title" else "mission.add.title", action.title))
+                },
+                text = {
+                    Column {
+                        targets.forEach { target ->
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    missionAction = null
+                                    scope.launch {
+                                        if (action.remove) {
+                                            app.missionSubscriptions.removeItem(target.serverId, target.name, action.uid).fold(
+                                                onSuccess = { toast(Loc.t("mission.removed", target.name)) },
+                                                onFailure = { toast(Loc.t("mission.remove.failed", it.message ?: it.javaClass.simpleName)) },
+                                            )
+                                        } else {
+                                            val sent = action.xml != null && app.missionSubscriptions
+                                                .addItem(target.serverId, target.name, action.uid, action.xml, action.info)
+                                            toast(
+                                                if (sent) Loc.t("mission.add.done", target.name)
+                                                else Loc.t("mission.add.notSent", target.serverName),
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                androidx.compose.material3.Text("${target.name} · ${target.serverName}", modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { missionAction = null }) { androidx.compose.material3.Text(Loc.t("common.cancel")) }
+                },
             )
         }
 
@@ -3025,3 +3152,12 @@ private fun MapControlFab(
         Icon(icon, contentDescription = contentDescription, tint = tint)
     }
 }
+
+/** Data Sync: a marker or shape on its way into a mission ([remove] false, with its CoT) or out of one. */
+private data class MissionItemAction(
+    val uid: String,
+    val title: String,
+    val xml: String?,
+    val info: soy.engindearing.omnitak.mobile.data.MissionItemInfo,
+    val remove: Boolean,
+)
