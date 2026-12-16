@@ -628,6 +628,8 @@ fun AppNav() {
 
     // Files teammates send through a server, and data packages that finished importing.
     soy.engindearing.omnitak.mobile.ui.components.DataPackageDialogs()
+    // Invitations to missions, and notes about the missions this phone follows (Data Sync).
+    soy.engindearing.omnitak.mobile.ui.components.MissionDialogs()
 }
 
 /**
