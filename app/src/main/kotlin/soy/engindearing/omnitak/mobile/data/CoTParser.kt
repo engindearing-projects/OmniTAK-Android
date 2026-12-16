@@ -115,4 +115,33 @@ object CoTParser {
             how = how,
         )
     }.getOrNull()
+
+    /**
+     * The uid a delete (`t-x-d-d`) names, or null when [xml] isn't one. The uid is on the event's
+     * `<link relation="p-p">` (the first link when none says p-p): ATAK's delete of a shape or marker,
+     * which also carries `<__forcedelete/>`, and a server's notice that a client went away, such as
+     * GoATAK's, which doesn't.
+     */
+    fun deleteTarget(xml: String): String? = runCatching {
+        val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
+        parser.setInput(StringReader(xml))
+        var first: String? = null
+        var ev = parser.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            if (ev == XmlPullParser.START_TAG) {
+                when (parser.name) {
+                    "event" -> if (parser.getAttributeValue(null, "type") != "t-x-d-d") return@runCatching null
+                    "link" -> {
+                        val uid = parser.getAttributeValue(null, "uid")?.takeIf { it.isNotBlank() }
+                        if (uid != null) {
+                            if (parser.getAttributeValue(null, "relation") == "p-p") return@runCatching uid
+                            if (first == null) first = uid
+                        }
+                    }
+                }
+            }
+            ev = parser.next()
+        }
+        first
+    }.getOrNull()
 }

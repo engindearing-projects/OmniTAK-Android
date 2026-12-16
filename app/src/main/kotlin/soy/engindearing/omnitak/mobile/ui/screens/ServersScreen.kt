@@ -1,5 +1,8 @@
 package soy.engindearing.omnitak.mobile.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +37,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -70,8 +74,17 @@ fun ServersScreen(
     onAdd: () -> Unit,
     onQuickConnect: () -> Unit = {},
     onScanQr: () -> Unit = {},
+    onDataPackages: () -> Unit = {},
 ) {
     val app = LocalContext.current.applicationContext as OmniTAKApp
+    // A TAK data package: a connection package sets up its server; anything else in it
+    // (markers, overlays, icon sets) is imported too, and the rest kept under Data packages.
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) app.dataPackages.importUri(uri)
+    }
+    val importPackage = {
+        importPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+    }
     val manager = app.serverManager
     val servers by manager.servers.collectAsState()
     val active by manager.activeServer.collectAsState()
@@ -139,7 +152,7 @@ fun ServersScreen(
         },
     ) { inner: PaddingValues ->
         if (servers.isEmpty()) {
-            EmptyServers(Modifier.padding(inner))
+            EmptyServers(Modifier.padding(inner), onImport = importPackage, onDataPackages = onDataPackages)
         } else {
             LazyColumn(
                 modifier = Modifier
@@ -148,6 +161,7 @@ fun ServersScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                item { DataPackageRow(onImport = importPackage, onList = onDataPackages) }
                 items(items = servers, key = { it.id }) { server ->
                     // #209: the same projection the map's top bar uses.
                     val health = ServerHealthProjection.project(
@@ -194,8 +208,26 @@ fun ServersScreen(
     }
 }
 
+/** Import data package (a .zip from the phone) and the list of the packages taken in. */
 @Composable
-private fun EmptyServers(modifier: Modifier = Modifier) {
+private fun DataPackageRow(onImport: () -> Unit, onList: () -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = onImport) {
+            Text(Loc.t("datapackages.import"), color = TacticalAccent)
+        }
+        Spacer(Modifier.weight(1f))
+        TextButton(onClick = onList) {
+            Text(Loc.t("datapackages.title"), color = TacticalAccent)
+        }
+    }
+}
+
+@Composable
+private fun EmptyServers(
+    modifier: Modifier = Modifier,
+    onImport: () -> Unit = {},
+    onDataPackages: () -> Unit = {},
+) {
     // #207 — the hint text is taller than a landscape phone viewport.
     Column(
         modifier = modifier
@@ -220,12 +252,14 @@ private fun EmptyServers(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(8.dp))
         Text(
             "Scan (▣) a TAK/ATAK enrollment QR to enroll and connect in one " +
-                "tap, tap + to enter a server manually, or Quick Connect (⚡) " +
+                "tap, tap + to enter a server manually, Quick Connect (⚡) " +
                 "to auto-enroll a certificate from a TAK Server's enrollment " +
-                "endpoint.",
+                "endpoint, or import the data package your administrator sent.",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
         )
+        Spacer(Modifier.height(16.dp))
+        DataPackageRow(onImport = onImport, onList = onDataPackages)
     }
 }
 

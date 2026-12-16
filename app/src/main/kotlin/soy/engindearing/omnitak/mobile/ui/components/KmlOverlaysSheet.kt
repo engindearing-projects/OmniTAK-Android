@@ -58,6 +58,7 @@ import kotlinx.coroutines.launch
 import soy.engindearing.omnitak.mobile.OmniTAKApp
 import soy.engindearing.omnitak.mobile.i18n.Loc
 import soy.engindearing.omnitak.mobile.data.KmlVectorOverlay
+import soy.engindearing.omnitak.mobile.data.OverlayFileImport
 import soy.engindearing.omnitak.mobile.data.MBTilesOverlay
 import soy.engindearing.omnitak.mobile.data.RasterOverlay
 import java.io.File
@@ -127,34 +128,13 @@ fun KmlOverlaysSheet(onDismiss: () -> Unit) {
                     tmp.delete()
                     return@launch
                 }
-                val lower = name.lowercase()
-                if (lower.endsWith(".mbtiles") || lower.endsWith(".gpkg")) {
-                    val ok = if (lower.endsWith(".gpkg")) mbStore.importGPKG(tmp, name) else mbStore.importMBTiles(tmp, name)
-                    if (ok) {
-                        mbStore.overlays.value.lastOrNull()?.takeIf { it.hasBounds }?.let {
-                            KmlOverlayEvents.requestZoomBounds(it.north, it.south, it.east, it.west)
-                        }
-                    }
-                } else if (lower.endsWith(".tif") || lower.endsWith(".tiff")) {
-                    if (rasterStore.importGeoTIFF(tmp, name)) {
-                        rasterStore.overlays.value.lastOrNull()?.let {
-                            KmlOverlayEvents.requestZoomBounds(it.north, it.south, it.east, it.west)
-                        }
-                    }
-                } else if (lower.endsWith(".pdf")) {
-                    if (rasterStore.importGeoPDF(tmp, name)) {
-                        rasterStore.overlays.value.lastOrNull()?.let {
-                            KmlOverlayEvents.requestZoomBounds(it.north, it.south, it.east, it.west)
-                        }
-                    }
-                } else if (lower.endsWith(".kmz") && rasterStore.importGroundOverlay(tmp, name)) {
-                    // KMZ image overlay (GroundOverlay).
-                    rasterStore.overlays.value.lastOrNull()?.let {
-                        KmlOverlayEvents.requestZoomBounds(it.north, it.south, it.east, it.west)
-                    }
-                } else {
-                    store.importKml(tmp, name)
-                    store.overlays.value.lastOrNull()?.let { KmlOverlayEvents.requestZoom(it) }
+                // The stores keep their own error for the sheet to show; a failure needs nothing here.
+                val result = OverlayFileImport.import(tmp, name, store, mbStore, rasterStore)
+                when (val added = (result as? OverlayFileImport.Result.Ok)?.added) {
+                    is OverlayFileImport.Added.Vector -> KmlOverlayEvents.requestZoom(added.overlay)
+                    is OverlayFileImport.Added.Area ->
+                        KmlOverlayEvents.requestZoomBounds(added.north, added.south, added.east, added.west)
+                    OverlayFileImport.Added.Somewhere, null -> Unit
                 }
                 tmp.delete()
             }

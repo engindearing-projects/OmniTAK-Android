@@ -65,8 +65,12 @@ import kotlinx.coroutines.launch
 import soy.engindearing.omnitak.mobile.OmniTAKApp
 import soy.engindearing.omnitak.mobile.domain.AggregatedMission
 import soy.engindearing.omnitak.mobile.domain.AggregatedPackage
+import soy.engindearing.omnitak.mobile.domain.DataPackageOrigin
+import soy.engindearing.omnitak.mobile.domain.FetchOutcome
+import soy.engindearing.omnitak.mobile.domain.MissionSubscriptions
 import soy.engindearing.omnitak.mobile.domain.MissionServerStatus
 import soy.engindearing.omnitak.mobile.domain.ServerSyncSession
+import soy.engindearing.omnitak.mobile.data.TakMissionInfo
 import soy.engindearing.omnitak.mobile.i18n.Loc
 import soy.engindearing.omnitak.mobile.ui.theme.HostileRed
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalAccent
@@ -96,13 +100,48 @@ fun MissionSyncScreen(onBack: () -> Unit = {}) {
     // status display while these Marti write APIs sat unwired.
     var newMissionOpen by remember { mutableStateOf(false) }
     var attachTarget by remember { mutableStateOf<AggregatedPackage?>(null) }
+    // Data Sync: the mission opened from the list (its screen replaces the list until Back).
+    var opened by remember { mutableStateOf<AggregatedMission?>(null) }
+    val subscribed by app.missionSubscriptions.subscriptions.collectAsState()
 
     LaunchedEffect(Unit) { manager.refreshAll() }
 
+    opened?.let { m ->
+        MissionScreen(
+            serverId = m.serverId,
+            serverName = m.serverName,
+            name = m.mission.name,
+            passwordProtected = m.mission.passwordProtected,
+            onBack = {
+                opened = null
+                scope.launch { manager.refresh(m.serverId) }
+            },
+        )
+        return
+    }
+
     val onlineCount = sessions.count { it.status.isOnline }
-    val allMissions = sessions.flatMap { s ->
+    val listed = sessions.flatMap { s ->
         s.missions.map { AggregatedMission(s.serverId, s.serverName, it) }
     }
+    // A subscribed mission is listed even while its server's list isn't read, so it can be opened.
+    val allMissions = listed + subscribed
+        .filter { sub -> listed.none { it.serverId == sub.serverId && it.mission.name == sub.name } }
+        .map { sub ->
+            AggregatedMission(
+                sub.serverId,
+                sub.serverName,
+                TakMissionInfo(
+                    name = sub.name,
+                    description = sub.description,
+                    creatorUid = sub.creatorUid,
+                    contentCount = sub.items.size + sub.files.size,
+                    passwordProtected = sub.passwordProtected,
+                    inviteOnly = sub.inviteOnly,
+                ),
+            )
+        }
+    val subscribedKeys = subscribed.associateBy { MissionSubscriptions.key(it.serverId, it.name) }
     val allPackages = sessions.flatMap { s ->
         s.dataPackages.map { AggregatedPackage(s.serverId, s.serverName, it) }
     }
@@ -175,13 +214,42 @@ fun MissionSyncScreen(onBack: () -> Unit = {}) {
 
             if (allMissions.isNotEmpty()) {
                 item { SectionHeader("MISSIONS", "${allMissions.size}") }
-                items(allMissions, key = { it.id }) { m -> MissionRow(m) }
+                items(allMissions, key = { it.id }) { m ->
+                    MissionRow(
+                        m,
+                        subscription = subscribedKeys[MissionSubscriptions.key(m.serverId, m.mission.name)],
+                        onTap = { opened = m },
+                    )
+                }
             }
 
             if (allPackages.isNotEmpty()) {
                 item { SectionHeader("DATA PACKAGES", "${allPackages.size}") }
                 items(allPackages, key = { it.id }) { p ->
-                    PackageRow(p, onTap = { attachTarget = p })
+                    PackageRow(
+                        p,
+                        onTap = { attachTarget = p },
+                        onDownload = {
+                            // Fetched by its hash and checked against it, then imported; the
+                            // data package's own report says what it brought in.
+                            toast(Loc.t("mission.download.started", p.pkg.name))
+                            scope.launch {
+                                val dest = java.io.File(app.cacheDir, "mission-sync-${java.util.UUID.randomUUID()}.zip")
+                                try {
+                                    when (val r = manager.fetchByHash(p.serverId, p.pkg.hash, p.pkg.size.takeIf { it > 0 }, dest)) {
+                                        is FetchOutcome.Ok -> app.dataPackages.import(
+                                            dest,
+                                            p.pkg.name,
+                                            DataPackageOrigin.Server(p.serverName),
+                                        )
+                                        is FetchOutcome.Failed -> toast(Loc.t("mission.download.failed", p.pkg.name, r.reason))
+                                    }
+                                } finally {
+                                    dest.delete()
+                                }
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -197,7 +265,14 @@ fun MissionSyncScreen(onBack: () -> Unit = {}) {
                 scope.launch {
                     val creator = app.userPrefsStore.ensureSelfUid()
                     manager.createMission(serverId, name, description, creator).fold(
-                        onSuccess = { toast(Loc.t("mission.new.created", it.name, serverName)) },
+                        onSuccess = { created ->
+                            toast(Loc.t("mission.new.created", created.name, serverName))
+                            // The server makes its creator the owner; subscribing here keeps the
+                            // mission followed on this phone, then it opens.
+                            app.missionSubscriptions.subscribe(serverId, serverName, created.name, created.token)
+                                .onFailure { toast(Loc.t("mission.subscribe.failed", created.name, it.message ?: "")) }
+                            opened = AggregatedMission(serverId, serverName, created)
+                        },
                         onFailure = {
                             toast(Loc.t("mission.new.failed", it.message ?: "unknown error"))
                         },
@@ -485,12 +560,17 @@ private fun statusLine(s: ServerSyncSession): String = when (val st = s.status) 
 }
 
 @Composable
-private fun MissionRow(item: AggregatedMission) {
+private fun MissionRow(
+    item: AggregatedMission,
+    subscription: MissionSubscriptions.Subscription?,
+    onTap: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(TacticalSurface)
+            .clickable(onClick = onTap)
             .padding(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -501,6 +581,21 @@ private fun MissionRow(item: AggregatedMission) {
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.weight(1f),
             )
+            if (subscription != null) {
+                Text(
+                    "${Loc.t("mission.badge.subscribed")} · ${roleLabel(subscription.role)}",
+                    color = TacticalAccent,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+            } else if (item.mission.passwordProtected) {
+                Text(
+                    Loc.t("mission.badge.password"),
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+            }
             ServerBadge(item.serverName)
         }
         val desc = item.mission.description
@@ -526,7 +621,7 @@ private fun MissionRow(item: AggregatedMission) {
 }
 
 @Composable
-private fun PackageRow(item: AggregatedPackage, onTap: () -> Unit) {
+private fun PackageRow(item: AggregatedPackage, onTap: () -> Unit, onDownload: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -557,6 +652,9 @@ private fun PackageRow(item: AggregatedPackage, onTap: () -> Unit) {
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
+        }
+        TextButton(onClick = onDownload) {
+            Text(Loc.t("mission.download"), color = TacticalAccent)
         }
         ServerBadge(item.serverName)
     }
@@ -611,7 +709,7 @@ private fun EmptyMissionSync(modifier: Modifier = Modifier) {
     }
 }
 
-private fun formatBytes(bytes: Long): String {
+internal fun formatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
     val kb = bytes / 1024.0
     if (kb < 1024) return String.format("%.1f KB", kb)

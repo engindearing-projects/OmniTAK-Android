@@ -63,6 +63,9 @@ fun LassoActionsSheet(
     // configured; null hides the row so we don't dangle a button
     // operators can't use. #30 slice 3.
     onUploadToServer: (() -> Unit)? = null,
+    // Non-null under the same conditions: upload the selection as a data
+    // package and offer it to chosen people, as ATAK sends a package.
+    onSendToPeople: (() -> Unit)? = null,
 ) {
     val sheet = rememberModalBottomSheetState()
     ModalBottomSheet(
@@ -113,6 +116,15 @@ fun LassoActionsSheet(
                     icon = Icons.Filled.CloudUpload,
                     title = "Upload to TAK Server…",
                     onClick = upload,
+                )
+                HorizontalDivider(modifier = Modifier.padding(start = 76.dp), color = Color.White.copy(alpha = 0.08f))
+            }
+
+            onSendToPeople?.let { send ->
+                ActionRow(
+                    icon = Icons.Filled.Inventory2,
+                    title = "Send as Data Package…",
+                    onClick = send,
                 )
                 HorizontalDivider(modifier = Modifier.padding(start = 76.dp), color = Color.White.copy(alpha = 0.08f))
             }

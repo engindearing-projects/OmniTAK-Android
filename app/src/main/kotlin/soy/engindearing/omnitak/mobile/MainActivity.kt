@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        handleImportIntent(intent)
+        handleImportIntent(intent, restored = savedInstanceState != null)
         handleChatNotificationIntent(intent)
 
         // Re-open the TLS socket on every foreground resume if Android
@@ -148,7 +148,36 @@ class MainActivity : ComponentActivity() {
      * or config profile). Singletask launchMode means a second scan while the
      * app is open re-enters via [onNewIntent] instead of spawning a new task.
      */
-    private fun handleImportIntent(intent: Intent?) {
+    /** The data package an intent hands over: a .zip opened (VIEW) or shared (SEND) as content. */
+    private fun dataPackageUri(intent: Intent?): android.net.Uri? {
+        intent ?: return null
+        val type = (intent.type ?: intent.data?.takeIf { it.scheme == "content" }?.let { contentResolver.getType(it) })
+            ?.lowercase()
+        val zip = type == "application/zip" || type == "application/x-zip-compressed"
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.takeIf { zip && it.scheme == "content" }
+            Intent.ACTION_SEND -> if (zip) streamExtra(intent)?.takeIf { it.scheme == "content" } else null
+            else -> null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun streamExtra(intent: Intent): android.net.Uri? =
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+
+    private fun handleImportIntent(intent: Intent?, restored: Boolean = false) {
+        // A data package (.zip) opened from Files or another app, or shared to OmniTAK. Not again
+        // when the activity is only being recreated with the intent it was started with.
+        dataPackageUri(intent)?.let { uri ->
+            if (restored) return
+            (applicationContext as OmniTAKApp).dataPackages.importUri(uri)
+            Toast.makeText(this, "Importing data package…", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
 

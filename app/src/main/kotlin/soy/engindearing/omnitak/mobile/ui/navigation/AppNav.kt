@@ -375,7 +375,11 @@ fun AppNav() {
                     onAdd = { nav.navigate("servers/add") },
                     onQuickConnect = { nav.navigate("servers/enroll") },
                     onScanQr = { nav.navigate("servers/scan") },
+                    onDataPackages = { nav.navigate("servers/datapackages") },
                 )
+            }
+            paddedComposable("servers/datapackages", screenPadding) {
+                soy.engindearing.omnitak.mobile.ui.screens.DataPackagesScreen(onBack = { nav.popBackStack() })
             }
             paddedComposable("servers/add", screenPadding) {
                 AddServerScreen(onDone = { nav.popBackStack() })
@@ -621,6 +625,11 @@ fun AppNav() {
             onDismiss = { app.pendingProfileImport.value = null },
         )
     }
+
+    // Files teammates send through a server, and data packages that finished importing.
+    soy.engindearing.omnitak.mobile.ui.components.DataPackageDialogs()
+    // Invitations to missions, and notes about the missions this phone follows (Data Sync).
+    soy.engindearing.omnitak.mobile.ui.components.MissionDialogs()
 }
 
 /**

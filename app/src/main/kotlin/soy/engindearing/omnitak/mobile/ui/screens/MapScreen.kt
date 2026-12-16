@@ -70,6 +70,7 @@ import soy.engindearing.omnitak.mobile.data.Drawing
 import soy.engindearing.omnitak.mobile.data.DrawingKind
 import soy.engindearing.omnitak.mobile.data.GeoMath
 import soy.engindearing.omnitak.mobile.data.LabelSize
+import soy.engindearing.omnitak.mobile.data.ShapeXml
 import soy.engindearing.omnitak.mobile.data.geofence.GeoBounds
 import soy.engindearing.omnitak.mobile.data.geofence.GeofenceDrawings
 import soy.engindearing.omnitak.mobile.data.geofence.GeofenceFraming
@@ -77,6 +78,7 @@ import soy.engindearing.omnitak.mobile.data.geofence.LatLon
 import soy.engindearing.omnitak.mobile.domain.NotificationPermission
 import soy.engindearing.omnitak.mobile.domain.GeofenceNotifier
 import soy.engindearing.omnitak.mobile.domain.ConnectionState
+import soy.engindearing.omnitak.mobile.domain.CotBuilders
 import soy.engindearing.omnitak.mobile.domain.ServerHealthProjection
 import soy.engindearing.omnitak.mobile.i18n.Loc
 import soy.engindearing.omnitak.mobile.ui.components.ATAKStatusBar
@@ -391,6 +393,10 @@ fun MapScreen(
     // as a distinct cyan ring + callsign label, above the aircraft circle.
     val droneForMap = if (droneState.hasFix()) droneState else null
     val drawings by app.drawingStore.drawings.collectAsState()
+    // Data Sync: the missions this phone follows, for Add to mission / Remove from mission on the
+    // marker and drawing sheets; the picker lists them for the item in hand.
+    val missionSubs by app.missionSubscriptions.subscriptions.collectAsState()
+    var missionAction by remember { mutableStateOf<MissionItemAction?>(null) }
     // The operator's geofences (#155). What they draw on the map is the same list for both engines:
     // transient drawings with reserved ids, never in the drawing store.
     val geofences by app.geofenceStore.geofences.collectAsState()
@@ -416,6 +422,8 @@ fun MapScreen(
     val lassoSelection by lassoService.current.collectAsState()
     var lassoActionsOpen by remember { mutableStateOf(false) }
     var contactPickerOpen by remember { mutableStateOf(false) }
+    // Lasso → "Send as Data Package…": who to offer the package to.
+    var packageSendOpen by remember { mutableStateOf(false) }
     val appContext = LocalContext.current.applicationContext
     // Every "user picked Lasso Select" is one request, taken here when
     // lassoMode flips on. One asked for from another tab is still waiting
@@ -425,6 +433,21 @@ fun MapScreen(
 
     fun toast(msg: String) {
         scope.launch { snackbar.showSnackbar(msg, withDismissAction = true) }
+    }
+
+    // A drawing goes to the team as the CoT shape ATAK and WebTAK draw (ShapeXml): when it is drawn and
+    // again whenever it changes, under its own uid. Best-effort, like a marker: with no server up it stays
+    // on this map. A shape drawn only as an outline here (an ellipse, a route) is never sent.
+    fun sendDrawing(drawing: Drawing) {
+        val xml = ShapeXml.build(drawing) ?: return
+        scope.launch { runCatching { app.serverManager.sendCoT(xml) } }
+    }
+
+    // ATAK's delete for a drawing made on this phone; a teammate's drawing only leaves this map.
+    fun sendDrawingDeleted(drawing: Drawing) {
+        if (drawing.receivedFrom != null) return
+        val xml = CotBuilders.buildDeleteEvent(targetUid = drawing.id, targetType = ShapeXml.typeOf(drawing))
+        scope.launch { runCatching { app.serverManager.sendCoT(xml) } }
     }
 
     // #280: upload, rehearsal, survey, circle and orbit count the cruise altitude from the vehicle's altitude above
@@ -779,7 +802,7 @@ fun MapScreen(
             // Issue #79 — render saved drawings on the globe too (parity with
             // the 2D engine). The in-progress draft lives only during 2D
             // drawing input, so the globe just shows committed shapes.
-            drawings = (if (drawingsVisible) drawings else emptyList()) + geofenceDrawings,
+            drawings = (if (drawingsVisible) drawings.map { it.withNameLabel() } else emptyList()) + geofenceDrawings,
             initialCamera = cesiumSeed,
             // Same control ticks the 2D map uses — make +/- and "center on
             // me" drive the globe (VC 77: buttons did nothing on 3D).
@@ -996,9 +1019,12 @@ fun MapScreen(
         )
         // The names of the geofences (#155), written on the north edge of each zone. Over the map, under
         // every control, and they take no touches.
+        // A shape from the team whose name is written on it (<labels_on>) rides the same overlay.
         GeofenceLabelOverlay(
             map = mapboxMap,
-            labels = remember(geofenceDrawings) { GeofenceLabels.of(geofenceDrawings) },
+            labels = remember(geofenceDrawings, drawings, drawingsVisible) {
+                GeofenceLabels.of((if (drawingsVisible) drawings.map { it.withNameLabel() } else emptyList()) + geofenceDrawings)
+            },
             labelFactor = labelFactor,
         )
         // Plugin map overlays on the MAPLIBRE engine. The handle is the live
@@ -1438,7 +1464,12 @@ fun MapScreen(
             drawing = movingDrawingId?.let { id -> drawings.firstOrNull { it.id == id } },
             mapboxMap = mapboxMap,
             onMoved = { moved -> app.drawingStore.update(moved) },
-            onDone = { movingDrawingId = null },
+            onDone = {
+                // Sent once, where it was let go, not on every step of the drag.
+                movingDrawingId?.let { id -> app.drawingStore.drawings.value.firstOrNull { it.id == id } }
+                    ?.let { sendDrawing(it) }
+                movingDrawingId = null
+            },
         )
 
         // (The "N selected" pill is in the column of pills at the top right, above.)
@@ -1517,6 +1548,18 @@ fun MapScreen(
                         }
                     }
                 },
+                onSendToPeople = run {
+                    val anyEnabledTls = app.serverManager.servers.collectAsState().value
+                        .any { it.enabled && it.useTLS && it.certificateName != null }
+                    if (!anyEnabledTls || selectedEvents.isEmpty()) {
+                        null
+                    } else {
+                        {
+                            lassoActionsOpen = false
+                            packageSendOpen = true
+                        }
+                    }
+                },
                 onExportKML = {
                     lassoActionsOpen = false
                     if (selectedEvents.isEmpty()) {
@@ -1572,31 +1615,37 @@ fun MapScreen(
                     // 2) Drawings: project selection UUIDs back to the
                     //    drawing.id String via the side-map built when
                     //    we adapted Drawings → LassoDrawings.
-                    val deletedDrawings = lassoSelection.drawingIDs
+                    val deletedDrawingIds = lassoSelection.drawingIDs
                         .mapNotNull { lassoDrawingIdMap[it] }
-                    deletedDrawings.forEach { app.drawingStore.remove(it) }
-                    // 3) Broadcast — for each deleted marker, fire a
-                    //    t-x-d-d tombstone on the active server so
-                    //    other EUDs propagate the removal. Best-effort:
-                    //    if the connection is down the local removal
-                    //    still stands.
+                        .toSet()
+                    val deletedDrawings = app.drawingStore.drawings.value
+                        .filter { it.id in deletedDrawingIds }
+                    deletedDrawings.forEach { app.drawingStore.remove(it.id) }
+                    // 3) Broadcast — for each deleted marker this phone
+                    //    sent, fire a t-x-d-d tombstone (ATAK's form) on
+                    //    the active server so other EUDs propagate the
+                    //    removal. A teammate's marker or drawing only
+                    //    leaves this map. Best-effort: if the connection
+                    //    is down the local removal still stands.
+                    val toBroadcast = toRemove.filter {
+                        soy.engindearing.omnitak.mobile.domain.ContactStore.sentFromHere(it)
+                    }
                     scope.launch {
-                        // Tombstones go out under the same persisted EUD
-                        // UID as PPLI/chat/markers — not the callsign.
-                        val senderUid = app.userPrefsStore.ensureSelfUid()
-                        toRemove.forEach { e ->
-                            val xml = soy.engindearing.omnitak.mobile.domain.CotBuilders
-                                .buildDeleteEvent(targetUid = e.uid, senderUid = senderUid)
+                        toBroadcast.forEach { e ->
+                            val xml = CotBuilders.buildDeleteEvent(targetUid = e.uid, targetType = e.type)
                             runCatching { app.serverManager.sendCoT(xml) }
                         }
                     }
+                    deletedDrawings.forEach { sendDrawingDeleted(it) }
                     lassoService.clear()
                     lassoActionsOpen = false
                     val drawingNote = if (deletedDrawings.isNotEmpty())
                         " + ${deletedDrawings.size} drawing(s)" else ""
+                    val broadcastNote = if (toBroadcast.isNotEmpty() || deletedDrawings.any { it.receivedFrom == null })
+                        " + broadcast" else ""
                     toast(
                         if (toRemove.size == targetEvents.size)
-                            "Deleted ${toRemove.size} marker(s)$drawingNote + broadcast"
+                            "Deleted ${toRemove.size} marker(s)$drawingNote$broadcastNote"
                         else
                             "Deleted ${toRemove.size}/$n (self skipped)$drawingNote"
                     )
@@ -1607,6 +1656,88 @@ fun MapScreen(
                 },
             )
         }
+        if (packageSendOpen) {
+            // The people a package can go to: each reachable through a server that holds
+            // packages (TLS, with a certificate or a login), as ATAK sends through a server.
+            // Taken once as the picker opens: each position report changes the contacts, and
+            // a new list would clear the people already ticked.
+            val recipients = remember {
+                soy.engindearing.omnitak.mobile.domain.PackageSend.recipients(
+                    contacts.values,
+                    app.missionSyncManager.enabledServers(),
+                    userPrefs.selfUid.takeIf { it.isNotBlank() },
+                )
+            }
+            val byUid = remember(recipients) { recipients.associateBy { it.uid } }
+            val candidates = remember(byUid) { contacts.values.filter { it.uid in byUid } }
+            val selected = lassoSelection.markerIDs
+            soy.engindearing.omnitak.mobile.ui.components.ContactPickerDialog(
+                title = Loc.t("send.title", "${lassoSelection.totalCount} item(s)"),
+                candidates = candidates,
+                excludeUids = selected,
+                onDismiss = { packageSendOpen = false },
+                onConfirm = { destUids ->
+                    packageSendOpen = false
+                    val people = destUids.mapNotNull { byUid[it] }
+                    val events = selected.mapNotNull { contacts[it] }
+                    if (people.isEmpty() || events.isEmpty()) {
+                        toast("No recipients selected")
+                        return@ContactPickerDialog
+                    }
+                    val ctx = appContext
+                    scope.launch {
+                        val name = "lasso-${events.size}-${System.currentTimeMillis()}"
+                        val file = withContext(Dispatchers.IO) {
+                            soy.engindearing.omnitak.mobile.domain.LassoExporters.writeMissionPackage(
+                                context = ctx,
+                                name = name,
+                                events = events,
+                            )
+                        }
+                        val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                        val me = app.userPrefsStore.ensureSelfUid()
+                        val fix = app.locationProvider.effectiveFix()
+                        var sent = 0
+                        var problem: String? = null
+                        people.groupBy { it.serverId }.forEach { (serverId, group) ->
+                            val outcome = app.missionSyncManager.uploadPackageForPeople(serverId, bytes, file.name, me)
+                            val server = app.serverManager.servers.value.firstOrNull { it.id == serverId }
+                            if (outcome !is soy.engindearing.omnitak.mobile.domain.UploadOutcome.Hash || server == null) {
+                                val why = (outcome as? soy.engindearing.omnitak.mobile.domain.UploadOutcome.Failed)?.reason
+                                problem = "Upload failed: ${why ?: "no server"}"
+                                return@forEach
+                            }
+                            val url = soy.engindearing.omnitak.mobile.domain.PackageSend.packageUrl(server, outcome.hash, outcome.url)
+                            group.forEach { person ->
+                                val ackUid = java.util.UUID.randomUUID().toString()
+                                val xml = soy.engindearing.omnitak.mobile.data.FileShareXml.buildRequest(
+                                    filename = file.name,
+                                    name = name,
+                                    senderUrl = url,
+                                    sizeInBytes = bytes.size.toLong(),
+                                    sha256 = outcome.hash,
+                                    selfUid = me,
+                                    selfCallsign = userPrefs.callsign,
+                                    recipientCallsign = person.callsign,
+                                    ackUid = ackUid,
+                                    lat = fix?.lat ?: 0.0,
+                                    lon = fix?.lon ?: 0.0,
+                                    hae = fix?.altitudeM ?: soy.engindearing.omnitak.mobile.data.CotXml.UNKNOWN_METERS,
+                                )
+                                if (app.serverManager.sendCoT(xml, serverId)) {
+                                    app.fileShares.sent(ackUid, person.callsign, name)
+                                    sent++
+                                } else {
+                                    problem = "Not offered to ${person.callsign}: ${server.name} isn't connected"
+                                }
+                            }
+                        }
+                        if (sent > 0) toast(Loc.t("send.sent", sent)) else problem?.let { toast(it) }
+                    }
+                },
+            )
+        }
+
         if (contactPickerOpen) {
             // Snapshot the events the lasso captured AND the rest of
             // ContactStore so the picker has someone to send TO. We
@@ -2139,6 +2270,12 @@ fun MapScreen(
             onDelete = editingMarker?.let {
                 {
                     app.contactStore.remove(it.uid)
+                    // A marker this phone sent tells the team it's gone (ATAK's delete); a teammate's
+                    // marker only leaves this map.
+                    if (soy.engindearing.omnitak.mobile.domain.ContactStore.sentFromHere(it)) {
+                        val xml = CotBuilders.buildDeleteEvent(targetUid = it.uid, targetType = it.type)
+                        scope.launch { runCatching { app.serverManager.sendCoT(xml) } }
+                    }
                     toast("Deleted marker “${it.callsign ?: it.uid}”")
                     markerSheetLatLng = null
                     editingMarker = null
@@ -2181,6 +2318,48 @@ fun MapScreen(
                     editingMarker = null
                 }
             },
+            missionNames = editingMarker?.let { mk -> missionSubs.filter { mk.uid in it.items }.map { it.name } }.orEmpty(),
+            // Data Sync: a marker made on this phone can go into a mission it may add to.
+            onAddToMission = editingMarker
+                ?.takeIf { mk ->
+                    soy.engindearing.omnitak.mobile.domain.ContactStore.sentFromHere(mk) &&
+                        missionSubs.any { it.canWrite && mk.uid !in it.items }
+                }
+                ?.let { mk ->
+                    {
+                        missionAction = MissionItemAction(
+                            uid = mk.uid,
+                            title = mk.callsign ?: mk.uid,
+                            // Sent afresh: its time is now, and it stays on the mission's maps an hour, as a dropped marker does.
+                            xml = CotBuilders.rebuildEvent(
+                                mk.copy(timeIso = null, staleIso = null),
+                                destUids = emptyList(),
+                                staleSecondsIfUnset = CotBuilders.MARKER_STALE_SECONDS,
+                            ),
+                            info = soy.engindearing.omnitak.mobile.data.MissionItemInfo(
+                                uid = mk.uid, type = mk.type, callsign = mk.callsign, lat = mk.lat, lon = mk.lon,
+                            ),
+                            remove = false,
+                        )
+                        markerSheetLatLng = null
+                        editingMarker = null
+                    }
+                },
+            onRemoveFromMission = editingMarker
+                ?.takeIf { mk -> missionSubs.any { it.canWrite && mk.uid in it.items } }
+                ?.let { mk ->
+                    {
+                        missionAction = MissionItemAction(
+                            uid = mk.uid,
+                            title = mk.callsign ?: mk.uid,
+                            xml = null,
+                            info = soy.engindearing.omnitak.mobile.data.MissionItemInfo(uid = mk.uid),
+                            remove = true,
+                        )
+                        markerSheetLatLng = null
+                        editingMarker = null
+                    }
+                },
             onDismiss = {
                 markerSheetLatLng = null
                 editingMarker = null
@@ -2349,16 +2528,105 @@ fun MapScreen(
         if (selectedDrawing != null) {
             soy.engindearing.omnitak.mobile.ui.components.DrawingEditSheet(
                 drawing = selectedDrawing,
-                onApply = { updated -> app.drawingStore.update(updated) },
+                editable = ShapeXml.canSend(selectedDrawing),
+                onApply = { updated ->
+                    val before = app.drawingStore.drawings.value.firstOrNull { it.id == updated.id }
+                    app.drawingStore.update(updated)
+                    // Sent when something changed (Move saves the sheet as it is first).
+                    if (before != null && before != updated) sendDrawing(updated)
+                },
                 onMove = {
                     movingDrawingId = selectedDrawing.id
                     toast("Drag the ${selectedDrawing.kind.name.lowercase()} to move it")
                 },
                 onDelete = {
                     app.drawingStore.remove(selectedDrawing.id)
-                    toast("Deleted ${selectedDrawing.kind.name.lowercase()}")
+                    sendDrawingDeleted(selectedDrawing)
+                    val kind = soy.engindearing.omnitak.mobile.ui.components.kindTitle(selectedDrawing).lowercase()
+                    toast(if (selectedDrawing.receivedFrom == null) "Deleted $kind" else "Removed the $kind from this map")
                 },
                 onDismiss = { selectedDrawingId = null },
+                missionNames = missionSubs.filter { selectedDrawing.id in it.items }.map { it.name },
+                // Data Sync: a shape drawn on this phone can go into a mission it may add to.
+                onAddToMission = selectedDrawing
+                    .takeIf { d ->
+                        d.receivedFrom == null && ShapeXml.canSend(d) && missionSubs.any { it.canWrite && d.id !in it.items }
+                    }
+                    ?.let { d ->
+                        val xml = ShapeXml.build(d)
+                        if (xml == null) null else {
+                            {
+                                missionAction = MissionItemAction(
+                                    uid = d.id,
+                                    title = d.name.ifBlank { soy.engindearing.omnitak.mobile.ui.components.kindTitle(d) },
+                                    xml = xml,
+                                    info = soy.engindearing.omnitak.mobile.data.MissionItemInfo(
+                                        uid = d.id,
+                                        type = ShapeXml.typeOf(d),
+                                        callsign = d.name.ifBlank { null },
+                                        lat = d.points.firstOrNull()?.first,
+                                        lon = d.points.firstOrNull()?.second,
+                                    ),
+                                    remove = false,
+                                )
+                            }
+                        }
+                    },
+                onRemoveFromMission = if (missionSubs.any { it.canWrite && selectedDrawing.id in it.items }) {
+                    {
+                        missionAction = MissionItemAction(
+                            uid = selectedDrawing.id,
+                            title = selectedDrawing.name.ifBlank { soy.engindearing.omnitak.mobile.ui.components.kindTitle(selectedDrawing) },
+                            xml = null,
+                            info = soy.engindearing.omnitak.mobile.data.MissionItemInfo(uid = selectedDrawing.id),
+                            remove = true,
+                        )
+                    }
+                } else null,
+            )
+        }
+
+        // Data Sync: pick the mission a marker or shape goes into, or comes out of.
+        missionAction?.let { action ->
+            val targets = missionSubs.filter { it.canWrite && (action.uid in it.items) == action.remove }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { missionAction = null },
+                title = {
+                    androidx.compose.material3.Text(Loc.t(if (action.remove) "mission.removeFrom.title" else "mission.add.title", action.title))
+                },
+                text = {
+                    Column {
+                        targets.forEach { target ->
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    missionAction = null
+                                    scope.launch {
+                                        if (action.remove) {
+                                            app.missionSubscriptions.removeItem(target.serverId, target.name, action.uid).fold(
+                                                onSuccess = { toast(Loc.t("mission.removed", target.name)) },
+                                                onFailure = { toast(Loc.t("mission.remove.failed", it.message ?: it.javaClass.simpleName)) },
+                                            )
+                                        } else {
+                                            val sent = action.xml != null && app.missionSubscriptions
+                                                .addItem(target.serverId, target.name, action.uid, action.xml, action.info)
+                                            toast(
+                                                if (sent) Loc.t("mission.add.done", target.name)
+                                                else Loc.t("mission.add.notSent", target.serverName),
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                androidx.compose.material3.Text("${target.name} · ${target.serverName}", modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { missionAction = null }) { androidx.compose.material3.Text(Loc.t("common.cancel")) }
+                },
             )
         }
 
@@ -2404,13 +2672,14 @@ fun MapScreen(
                             DrawingKind.CIRCLE -> 2
                         }
                         if (drawingPoints.size >= minPts) {
-                            app.drawingStore.add(
-                                Drawing(
-                                    id = "draw-${System.currentTimeMillis()}",
-                                    kind = drawingKind!!,
-                                    points = drawingPoints.map { it.latitude to it.longitude },
-                                )
+                            val drawing = Drawing(
+                                // The uid it goes to the team under: unique across every device.
+                                id = java.util.UUID.randomUUID().toString(),
+                                kind = drawingKind!!,
+                                points = drawingPoints.map { it.latitude to it.longitude },
                             )
+                            app.drawingStore.add(drawing)
+                            sendDrawing(drawing)
                             toast("Saved ${drawingKind!!.name.lowercase()}")
                         } else {
                             toast("Need at least $minPts points")
@@ -2883,3 +3152,12 @@ private fun MapControlFab(
         Icon(icon, contentDescription = contentDescription, tint = tint)
     }
 }
+
+/** Data Sync: a marker or shape on its way into a mission ([remove] false, with its CoT) or out of one. */
+private data class MissionItemAction(
+    val uid: String,
+    val title: String,
+    val xml: String?,
+    val info: soy.engindearing.omnitak.mobile.data.MissionItemInfo,
+    val remove: Boolean,
+)

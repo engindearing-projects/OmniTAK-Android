@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import soy.engindearing.omnitak.mobile.data.CoTEvent
+import soy.engindearing.omnitak.mobile.data.CoTSource
 
 /**
  * Application-scoped roster of last-known CoT contacts keyed by UID.
@@ -106,5 +107,14 @@ class ContactStore {
             if (event.type.startsWith("b-m-p")) return false
             return true
         }
+
+        /**
+         * Whether [event] is a marker this phone put on the team's map: dropped here (a `local-` uid) or
+         * last saved and sent from this phone (source [CoTSource.Transport.LOCAL]). Deleting one tells the
+         * team, in ATAK's form; a teammate's marker deleted here only leaves this map, as ATAK sends
+         * deletes only for the markers it broadcasts itself.
+         */
+        fun sentFromHere(event: CoTEvent): Boolean =
+            event.uid.startsWith("local-") || event.source?.transport == CoTSource.Transport.LOCAL
     }
 }
