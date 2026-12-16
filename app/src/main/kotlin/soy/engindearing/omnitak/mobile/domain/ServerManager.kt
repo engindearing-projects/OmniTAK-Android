@@ -17,6 +17,7 @@ import soy.engindearing.omnitak.mobile.data.CoTParser
 import soy.engindearing.omnitak.mobile.data.ConnectionProtocol
 import soy.engindearing.omnitak.mobile.data.FileShareXml
 import soy.engindearing.omnitak.mobile.data.LocationProvider
+import soy.engindearing.omnitak.mobile.data.MissionXml
 import soy.engindearing.omnitak.mobile.data.ServerStoreApi
 import soy.engindearing.omnitak.mobile.data.ShapeXml
 import soy.engindearing.omnitak.mobile.data.TAKConnection
@@ -68,6 +69,9 @@ class ServerManager(
     private val fileShareSink: ((FileShareXml.Request, TAKServer) -> Unit)? = null,
     // The answer (b-f-t-a) to a file this phone offered someone goes here.
     private val fileShareAckSink: ((FileShareXml.Ack, TAKServer) -> Unit)? = null,
+    // Data Sync: the server's mission notices (t-x-m-*) go here, and an item of a mission this phone
+    // follows is put on the map as the mission's. A lookup, as Data Sync itself sends through this class.
+    private val missionHook: (() -> MissionHook?)? = null,
     // Injected scope lets unit tests substitute a TestScope/StandardTestDispatcher
     // so coroutines run under test-scheduler control (advanceUntilIdle / runCurrent).
     // Production callers omit this and get the default app-wide scope.
@@ -152,6 +156,18 @@ class ServerManager(
 
     init { scope.launch { hydrate() } }
 
+    /** What Data Sync needs from the stream: the mission notices, and a word on each item that arrives. */
+    interface MissionHook {
+        /** A mission notice (`t-x-m-*`) from [server]. */
+        fun notice(xml: String, server: TAKServer)
+
+        /**
+         * The event [xml] under [uid] arrived from [server]. When it's an item of a mission this phone
+         * follows on that server, the label to put it on the map under ("Mission: NAME"); else null.
+         */
+        fun item(uid: String, xml: String, server: TAKServer): String?
+    }
+
     /**
      * One frame from [server]'s socket, put where it belongs. A frame is a chat event, a delete, a shape or a
      * contact/marker event, depending on the CoT type. Parsing chat first is cheap (string probe) and avoids
@@ -171,6 +187,12 @@ class ServerManager(
             FileShareXml.parseAck(xml)?.let { fileShareAckSink?.invoke(it, server) }
             return
         }
+        // A mission notice (t-x-m-c, -n, -d, -i, -r) is for Data Sync. It is not a map item either:
+        // its point is 0,0.
+        if (MissionXml.isNotice(xml)) {
+            missionHook?.invoke()?.notice(xml, server)
+            return
+        }
         // A delete (t-x-d-d) takes what it names off the map: a contact, a marker or a shape. It is not
         // a contact itself (its own point is 0,0).
         val deleted = CoTParser.deleteTarget(xml)
@@ -180,9 +202,15 @@ class ServerManager(
         }
         // A shape is drawn whole, and redrawn when it comes again under its uid, rather than pinned at
         // its anchor point as a contact.
-        val shape = if (deleted == null && drawingStore != null) ShapeXml.parse(xml, receivedFrom = server.name) else null
+        val received = if (deleted == null && drawingStore != null) ShapeXml.parse(xml, receivedFrom = server.name) else null
+        val parsedEvent = CoTParser.parse(xml)
+        // An item of a mission this phone follows stays marked as the mission's when it comes again.
+        val missionLabel = if (deleted == null) {
+            (received?.id ?: parsedEvent?.uid)?.let { uid -> missionHook?.invoke()?.item(uid, xml, server) }
+        } else null
+        val shape = if (missionLabel != null) received?.copy(receivedFrom = missionLabel) else received
         if (shape != null) drawingStore?.receive(shape)
-        CoTParser.parse(xml)?.let { parsed ->
+        parsedEvent?.let { parsed ->
             // #180 — tag the transport at the ingest point so the
             // marker detail sheet can show "TAK: <server>". Source
             // is for display/debug only; it never rides the wire.
@@ -194,8 +222,18 @@ class ServerManager(
             // AFTER the core ContactStore ingests), then fan the
             // event out to any plugin-registered CoT handlers. The
             // return value is advisory in v1 — ingest already
-            // happened, so "consumed" does not un-ingest.
-            if (deleted == null && shape == null) contactStore?.ingest(event)
+            // happened, so "consumed" does not un-ingest. A mission's
+            // item is stored under the mission's label; the plugins
+            // and the relay still see where it came from.
+            val stored = if (missionLabel != null) {
+                event.copy(
+                    source = soy.engindearing.omnitak.mobile.data.CoTSource(
+                        soy.engindearing.omnitak.mobile.data.CoTSource.Transport.OTHER,
+                        missionLabel,
+                    ),
+                )
+            } else event
+            if (deleted == null && shape == null) contactStore?.ingest(stored)
             pluginCoTDispatch?.invoke(event)
             // #179 — offer the server-origin CoT to the mesh↔server
             // relay. It no-ops unless the gateway is on and both

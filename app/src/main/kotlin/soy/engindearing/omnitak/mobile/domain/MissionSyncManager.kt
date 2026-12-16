@@ -9,8 +9,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import soy.engindearing.omnitak.mobile.data.CertVault
+import soy.engindearing.omnitak.mobile.data.MissionChange
+import soy.engindearing.omnitak.mobile.data.MissionSubscribed
+import soy.engindearing.omnitak.mobile.data.MissionSubscriber
 import soy.engindearing.omnitak.mobile.data.TAKServer
 import soy.engindearing.omnitak.mobile.data.TakDataPackageInfo
+import soy.engindearing.omnitak.mobile.data.TakMissionDetail
 import soy.engindearing.omnitak.mobile.data.TakMissionInfo
 import soy.engindearing.omnitak.mobile.data.TakRestApiClient
 
@@ -28,10 +32,13 @@ import soy.engindearing.omnitak.mobile.data.TakRestApiClient
 class MissionSyncManager(
     private val serverManager: ServerManager,
     private val certVault: CertVault?,
-) {
+) : MissionApi {
     private companion object {
         /** The most a download may be: as much as a data package may unpack to. */
         val MAX_DOWNLOAD_BYTES = DataPackageZip.Limits().maxTotalBytes
+
+        /** How long Data Sync keeps a server's connected client for its next calls. */
+        const val CLIENT_KEPT_MS = 5 * 60_000L
         const val FREE_SPACE_MARGIN = 64L * 1024 * 1024
     }
 
@@ -226,6 +233,94 @@ class MissionSyncManager(
                 }
             }.getOrElse { FetchOutcome.Failed(it.message ?: it.javaClass.simpleName) }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Data Sync's calls ([MissionApi]), on a client of the server connected
+    // the way the rest of Mission Sync connects (certificate first, then the
+    // stored login). They throw TakRestApiClient.ApiException, with the HTTP
+    // status when the server answered.
+    // ------------------------------------------------------------------
+
+    /** A client connected to a server, kept for Data Sync's next calls while the server's entry is the same. */
+    private class Connected(val server: TAKServer, val client: TakRestApiClient, val atMs: Long)
+
+    private val connected = java.util.concurrent.ConcurrentHashMap<String, Connected>()
+
+    private suspend fun <T> onServer(serverId: String, call: (TakRestApiClient) -> T): T = withContext(Dispatchers.IO) {
+        val sv = enabledServers().firstOrNull { it.id == serverId }
+            ?: throw TakRestApiClient.ApiException(
+                "that server isn't set up for Data Sync here (it needs TLS, with a client certificate or a login)",
+            )
+        // Connecting is a round trip of its own (the server's version), so a client stays
+        // connected a few minutes: subscribing makes several calls in a row.
+        val now = System.currentTimeMillis()
+        val client = connected[serverId]?.takeIf { it.server == sv && now - it.atMs < CLIENT_KEPT_MS }?.client
+            ?: TakRestApiClient(sv, certVault).also { fresh ->
+                fresh.connect()
+                connected[serverId] = Connected(sv, fresh, now)
+            }
+        try {
+            call(client)
+        } catch (e: TakRestApiClient.ApiException) {
+            // No answer, or the sign-in refused: connect afresh next time.
+            if (e.httpCode == null || e.httpCode == 401) connected.remove(serverId)
+            throw e
+        } catch (e: Exception) {
+            connected.remove(serverId)
+            throw e
+        }
+    }
+
+    override suspend fun mission(serverId: String, name: String, token: String?): TakMissionDetail =
+        onServer(serverId) { it.getMission(name, token) }
+
+    override suspend fun cot(serverId: String, name: String, token: String?): List<String> =
+        onServer(serverId) { it.getMissionCot(name, token) }
+
+    override suspend fun item(serverId: String, uid: String): String? =
+        onServer(serverId) { it.getCotEvent(uid) }
+
+    override suspend fun subscribers(serverId: String, name: String, token: String?): List<MissionSubscriber> =
+        onServer(serverId) { it.getMissionSubscribers(name, token) }
+
+    override suspend fun token(serverId: String, name: String, password: String): String =
+        onServer(serverId) { it.getMissionToken(name, password) }
+
+    override suspend fun subscribe(serverId: String, name: String, clientUid: String, token: String?): MissionSubscribed =
+        onServer(serverId) { it.subscribe(name, clientUid, token) }
+
+    override suspend fun unsubscribe(serverId: String, name: String, clientUid: String, token: String?) =
+        onServer(serverId) { it.unsubscribe(name, clientUid, token) }
+
+    override suspend fun changes(serverId: String, name: String, secondsAgo: Long, token: String?): List<MissionChange> =
+        onServer(serverId) { it.getMissionChanges(name, secondsAgo, token) }
+
+    override suspend fun decline(serverId: String, name: String, clientUid: String) =
+        onServer(serverId) { it.declineInvitation(name, clientUid) }
+
+    override suspend fun removeContent(
+        serverId: String,
+        name: String,
+        uid: String?,
+        hash: String?,
+        creatorUid: String,
+        token: String?,
+    ) = onServer(serverId) { it.removeMissionContent(name, uid, hash, creatorUid, token) }
+
+    /** Upload the file the way Mission Sync uploads a package (missionupload), then add its hash to the mission. */
+    override suspend fun addFile(
+        serverId: String,
+        name: String,
+        bytes: ByteArray,
+        filename: String,
+        contentType: String,
+        creatorUid: String,
+        token: String?,
+    ): String = onServer(serverId) { client ->
+        val uploaded = client.uploadDataPackage(bytes, filename, creatorUid, contentType)
+        client.attachHashToMission(name, uploaded.hash, creatorUid, token)
+        uploaded.hash
     }
 
     /** Refresh a single server (tap-to-retry on its row). */

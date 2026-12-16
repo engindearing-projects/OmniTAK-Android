@@ -116,6 +116,13 @@ class OmniTAKApp : Application() {
         // only, like everything received, and no server sends them again.
         appScope.launch { dataPackages.restoreMapItems() }
 
+        // Data Sync: put the subscribed missions' markers and shapes back on the map, then catch each
+        // mission up as its server connects.
+        appScope.launch {
+            missionSubscriptions.restore()
+            missionSubscriptions.followConnections(serverManager.connectedServerIds)
+        }
+
         // #119 — Restore locally-dropped markers from the previous session,
         // then keep the persisted blob in sync with any future changes.
         // The collect loop re-persists only the "local-*" subset so that
@@ -863,6 +870,8 @@ class OmniTAKApp : Application() {
             // Files teammates send through a server wait in the inbox to be accepted or declined.
             fileShareSink = { request, server -> fileShares.receive(request, server.id, server.name) },
             fileShareAckSink = { ack, _ -> fileShares.answered(ack) },
+            // Data Sync: mission notices, and the items of the missions this phone follows.
+            missionHook = { missionSubscriptions },
         )
     }
 
@@ -908,6 +917,23 @@ class OmniTAKApp : Application() {
         soy.engindearing.omnitak.mobile.domain.MissionSyncManager(
             serverManager = serverManager,
             certVault = certVault,
+        )
+    }
+
+    /** Data Sync: the missions this phone is subscribed to, followed through the server's notices
+     *  and caught up when a server connects again. Kept across restarts. */
+    val missionSubscriptions: soy.engindearing.omnitak.mobile.domain.MissionSubscriptions by lazy {
+        soy.engindearing.omnitak.mobile.domain.MissionSubscriptions(
+            scope = appScope,
+            api = missionSyncManager,
+            storage = soy.engindearing.omnitak.mobile.domain.MissionSubscriptions.FileStorage(
+                java.io.File(filesDir, soy.engindearing.omnitak.mobile.domain.MissionSubscriptions.FILE),
+            ),
+            contactStore = contactStore,
+            drawingStore = drawingStore,
+            selfUid = { userPrefsStore.ensureSelfUid() },
+            send = { xml, serverId -> serverManager.sendCoT(xml, serverId) },
+            listChanged = { serverId -> missionSyncManager.refresh(serverId) },
         )
     }
 
