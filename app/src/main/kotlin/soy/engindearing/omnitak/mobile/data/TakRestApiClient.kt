@@ -365,6 +365,40 @@ class TakRestApiClient(
     }
 
     /**
+     * `GET /Marti/sync/content?hash=…` — a file the server holds, fetched by its SHA-256 into
+     * [dest] and kept only when it hashes to [hash] and, when [expectedSize] is given, is that many
+     * bytes long ([HashedDownload]). Never more than [maxBytes] are read. Throws [ApiException] when
+     * the server doesn't answer with the file. Blocking; call on IO.
+     */
+    fun downloadContent(hash: String, expectedSize: Long?, maxBytes: Long, dest: java.io.File): HashedDownload.Outcome {
+        val path = "/Marti/sync/content"
+        val url = URL(baseUrl(path) + encodeQuery(listOf("hash" to hash)))
+        val conn = (url.openConnection() as HttpsURLConnection).apply {
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = WRITE_READ_TIMEOUT_MS
+            requestMethod = "GET"
+            authorizationHeader()?.let { setRequestProperty("Authorization", it) }
+            TakTls.configure(this, server, certVault)
+        }
+        return try {
+            conn.connect()
+            val code = conn.responseCode
+            if (code != 200) {
+                val text = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(200) } ?: ""
+                throw ApiException(httpReason(code, text))
+            }
+            conn.inputStream.use { HashedDownload.copy(it, dest, hash, expectedSize, maxBytes) }
+        } catch (e: ApiException) {
+            throw e
+        } catch (t: Throwable) {
+            dest.delete()
+            throw transportFailure("GET $path", t)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
      * `PUT /Marti/api/missions/{name}/contents` — attach a previously
      * uploaded data-package hash to the named mission. Mission must
      * already exist; pair with [createMission] + [uploadDataPackage].

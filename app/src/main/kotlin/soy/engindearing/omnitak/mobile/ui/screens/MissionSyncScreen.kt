@@ -65,6 +65,8 @@ import kotlinx.coroutines.launch
 import soy.engindearing.omnitak.mobile.OmniTAKApp
 import soy.engindearing.omnitak.mobile.domain.AggregatedMission
 import soy.engindearing.omnitak.mobile.domain.AggregatedPackage
+import soy.engindearing.omnitak.mobile.domain.DataPackageOrigin
+import soy.engindearing.omnitak.mobile.domain.FetchOutcome
 import soy.engindearing.omnitak.mobile.domain.MissionServerStatus
 import soy.engindearing.omnitak.mobile.domain.ServerSyncSession
 import soy.engindearing.omnitak.mobile.i18n.Loc
@@ -181,7 +183,30 @@ fun MissionSyncScreen(onBack: () -> Unit = {}) {
             if (allPackages.isNotEmpty()) {
                 item { SectionHeader("DATA PACKAGES", "${allPackages.size}") }
                 items(allPackages, key = { it.id }) { p ->
-                    PackageRow(p, onTap = { attachTarget = p })
+                    PackageRow(
+                        p,
+                        onTap = { attachTarget = p },
+                        onDownload = {
+                            // Fetched by its hash and checked against it, then imported; the
+                            // data package's own report says what it brought in.
+                            toast(Loc.t("mission.download.started", p.pkg.name))
+                            scope.launch {
+                                val dest = java.io.File(app.cacheDir, "mission-sync-${java.util.UUID.randomUUID()}.zip")
+                                try {
+                                    when (val r = manager.fetchByHash(p.serverId, p.pkg.hash, p.pkg.size.takeIf { it > 0 }, dest)) {
+                                        is FetchOutcome.Ok -> app.dataPackages.import(
+                                            dest,
+                                            p.pkg.name,
+                                            DataPackageOrigin.Server(p.serverName),
+                                        )
+                                        is FetchOutcome.Failed -> toast(Loc.t("mission.download.failed", p.pkg.name, r.reason))
+                                    }
+                                } finally {
+                                    dest.delete()
+                                }
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -526,7 +551,7 @@ private fun MissionRow(item: AggregatedMission) {
 }
 
 @Composable
-private fun PackageRow(item: AggregatedPackage, onTap: () -> Unit) {
+private fun PackageRow(item: AggregatedPackage, onTap: () -> Unit, onDownload: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -557,6 +582,9 @@ private fun PackageRow(item: AggregatedPackage, onTap: () -> Unit) {
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
+        }
+        TextButton(onClick = onDownload) {
+            Text(Loc.t("mission.download"), color = TacticalAccent)
         }
         ServerBadge(item.serverName)
     }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -13,20 +14,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import soy.engindearing.omnitak.mobile.OmniTAKApp
+import soy.engindearing.omnitak.mobile.domain.FileShareInbox
 import soy.engindearing.omnitak.mobile.i18n.Loc
 import soy.engindearing.omnitak.mobile.ui.screens.dataPackageSummary
+import soy.engindearing.omnitak.mobile.ui.screens.formatBytes
 import soy.engindearing.omnitak.mobile.ui.theme.HostileRed
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalAccent
 
 /**
- * What the app says about a data package opened, shared or picked here, wherever the person is:
- * what it brought in. One dialog at a time, oldest first.
+ * What the app says about data packages wherever the person is: a file a teammate offers (who sent
+ * what, with Accept and Decline), then how it went; and what a data package opened, shared or
+ * picked here brought in. One dialog at a time, oldest first.
  */
 @Composable
 fun DataPackageDialogs() {
     val app = LocalContext.current.applicationContext as OmniTAKApp
+    val offers by app.fileShares.offers.collectAsState()
     val reports by app.dataPackages.reports.collectAsState()
+    val packages by app.dataPackages.packages.collectAsState()
 
+    val offer = offers.firstOrNull()
+    if (offer != null) {
+        OfferDialog(offer, app.fileShares, packages)
+        return
+    }
     val report = reports.firstOrNull() ?: return
     AlertDialog(
         onDismissRequest = { app.dataPackages.reportSeen() },
@@ -58,4 +69,73 @@ fun DataPackageDialogs() {
             TextButton(onClick = { app.dataPackages.reportSeen() }) { Text(Loc.t("common.ok"), color = TacticalAccent) }
         },
     )
+}
+
+@Composable
+private fun OfferDialog(
+    offer: FileShareInbox.Offer,
+    inbox: FileShareInbox,
+    packages: List<soy.engindearing.omnitak.mobile.domain.DataPackages.Received>,
+) {
+    val request = offer.request
+    val fileName = request.filename.ifBlank { request.name }
+    when (val state = offer.state) {
+        FileShareInbox.State.Offered -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text(Loc.t("fileshare.title", request.senderCallsign)) },
+            text = {
+                Text(Loc.t("fileshare.body", request.senderCallsign, fileName, formatBytes(request.sizeInBytes), offer.serverName))
+            },
+            confirmButton = {
+                TextButton(onClick = { inbox.accept(offer.id) }) { Text(Loc.t("fileshare.accept"), color = TacticalAccent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { inbox.decline(offer.id) }) { Text(Loc.t("fileshare.decline")) }
+            },
+        )
+        FileShareInbox.State.Downloading -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text(Loc.t("fileshare.title", request.senderCallsign)) },
+            text = {
+                Column {
+                    Text(Loc.t("fileshare.downloading", fileName))
+                    Spacer(Modifier.height(12.dp))
+                    LinearProgressIndicator(color = TacticalAccent)
+                }
+            },
+            confirmButton = {},
+        )
+        is FileShareInbox.State.Imported -> AlertDialog(
+            onDismissRequest = { inbox.dismiss(offer.id) },
+            title = { Text(Loc.t("fileshare.title", request.senderCallsign)) },
+            text = {
+                val received = packages.firstOrNull { it.id == state.packageId }
+                Column {
+                    Text(Loc.t("fileshare.imported", received?.name ?: fileName))
+                    received?.let { r ->
+                        dataPackageSummary(r).takeIf { it.isNotEmpty() }?.let {
+                            Spacer(Modifier.height(8.dp))
+                            Text(it)
+                        }
+                        if (r.problems.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(Loc.t("datapackages.problems"), color = HostileRed)
+                            r.problems.forEach { Text("• $it") }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { inbox.dismiss(offer.id) }) { Text(Loc.t("common.ok"), color = TacticalAccent) }
+            },
+        )
+        is FileShareInbox.State.Failed -> AlertDialog(
+            onDismissRequest = { inbox.dismiss(offer.id) },
+            title = { Text(Loc.t("fileshare.title", request.senderCallsign)) },
+            text = { Text(Loc.t("fileshare.failed", fileName, state.reason)) },
+            confirmButton = {
+                TextButton(onClick = { inbox.dismiss(offer.id) }) { Text(Loc.t("common.ok"), color = TacticalAccent) }
+            },
+        )
+    }
 }

@@ -15,6 +15,7 @@ import soy.engindearing.omnitak.mobile.data.ChatXml
 import soy.engindearing.omnitak.mobile.data.CoTEvent
 import soy.engindearing.omnitak.mobile.data.CoTParser
 import soy.engindearing.omnitak.mobile.data.ConnectionProtocol
+import soy.engindearing.omnitak.mobile.data.FileShareXml
 import soy.engindearing.omnitak.mobile.data.LocationProvider
 import soy.engindearing.omnitak.mobile.data.ServerStoreApi
 import soy.engindearing.omnitak.mobile.data.ShapeXml
@@ -63,6 +64,10 @@ class ServerManager(
     // Shapes teammates draw (u-d-*, b-m-r) are drawn whole from here, not pinned at their anchor point
     // as contacts. Null (unit tests) leaves them in the contact store as before.
     private val drawingStore: DrawingStore? = null,
+    // A file a teammate offers through this server (b-f-t-r) goes here, to be accepted or declined.
+    private val fileShareSink: ((FileShareXml.Request, TAKServer) -> Unit)? = null,
+    // The answer (b-f-t-a) to a file this phone offered someone goes here.
+    private val fileShareAckSink: ((FileShareXml.Ack, TAKServer) -> Unit)? = null,
     // Injected scope lets unit tests substitute a TestScope/StandardTestDispatcher
     // so coroutines run under test-scheduler control (advanceUntilIdle / runCurrent).
     // Production callers omit this and get the default app-wide scope.
@@ -157,6 +162,13 @@ class ServerManager(
         val chat = ChatXml.parse(xml, serverId = server.id)
         if (chat != null) {
             chatStoreProvider?.invoke()?.ingest(chat)
+            return
+        }
+        // A file share offers a file to fetch from this server (b-f-t-r), or answers an offer
+        // (b-f-t-a). Neither is a map item: the offer's point is only where its sender stood.
+        if (FileShareXml.isFileShareEvent(xml)) {
+            FileShareXml.parseRequest(xml)?.let { fileShareSink?.invoke(it, server) }
+            FileShareXml.parseAck(xml)?.let { fileShareAckSink?.invoke(it, server) }
             return
         }
         // A delete (t-x-d-d) takes what it names off the map: a contact, a marker or a shape. It is not

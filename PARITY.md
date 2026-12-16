@@ -68,7 +68,7 @@ Tracked as a single checklist; tick off when both platforms match. Each item sho
 ### P9: feature gaps (Android-side)
 Features iOS has that Android doesn't yet. Triage which need parity vs which can wait.
 
-- [x] **GAP-080** Data Package import (.zip): Servers tab **Import data package**, or a `.zip` opened or shared from another app. ATAK's manifest is followed; CoT goes on the map, KML/KMZ/MBTiles/GPKG/GeoTIFF/GeoPDF to the overlays, icon sets and a `customMapSource` basemap are taken, a connection package sets up its server, and the rest is kept under **Data packages**.
+- [x] **GAP-080** Data Package import (.zip): Servers tab **Import data package**, a `.zip` opened or shared from another app, a file share a teammate sends (`b-f-t-r`, fetched from the server by hash and checked, ATAK's `b-f-t-a` answer), and Mission Sync's **Download**. ATAK's manifest is followed; CoT goes on the map, KML/KMZ/MBTiles/GPKG/GeoTIFF/GeoPDF to the overlays, icon sets and a `customMapSource` basemap are taken, a connection package sets up its server, and the rest is kept under **Data packages**.
 - [x] **GAP-081** CSR enrollment (port 8446): Quick Connect ships in 0.9.0 (vc52)
 - [~] **GAP-082** Video feeds: ONVIF/RTSP camera viewer (`OnvifCameraScreen.kt`) + UAS video landed; generic HLS / SRT feed manager still missing
 - [ ] **GAP-083** Photo attachments with EXIF: iOS has, Android missing
