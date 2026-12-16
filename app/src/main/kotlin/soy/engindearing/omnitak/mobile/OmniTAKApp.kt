@@ -112,6 +112,10 @@ class OmniTAKApp : Application() {
             userPrefsStore.prefs.collect { cachedPrefs.value = it }
         }
 
+        // Put back the markers and shapes data packages brought in: they are kept in memory
+        // only, like everything received, and no server sends them again.
+        appScope.launch { dataPackages.restoreMapItems() }
+
         // #119 — Restore locally-dropped markers from the previous session,
         // then keep the persisted blob in sync with any future changes.
         // The collect loop re-persists only the "local-*" subset so that
@@ -901,6 +905,23 @@ class OmniTAKApp : Application() {
         soy.engindearing.omnitak.mobile.domain.MissionSyncManager(
             serverManager = serverManager,
             certVault = certVault,
+        )
+    }
+
+    /** Data packages taken in (picked here, or opened or shared from another app), imported
+     *  and listed with the files they kept. */
+    val dataPackages: soy.engindearing.omnitak.mobile.domain.DataPackages by lazy {
+        soy.engindearing.omnitak.mobile.domain.DataPackages(
+            context = this,
+            contactStore = contactStore,
+            drawingStore = drawingStore,
+            kmlStore = kmlOverlayStore,
+            tileStore = mbtilesOverlayStore,
+            rasterStore = rasterOverlayStore,
+            userPrefsStore = userPrefsStore,
+            certVault = certVault,
+            serverManager = serverManager,
+            scope = appScope,
         )
     }
 
