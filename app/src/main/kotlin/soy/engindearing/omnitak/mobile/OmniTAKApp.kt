@@ -862,6 +862,7 @@ class OmniTAKApp : Application() {
             drawingStore = drawingStore,
             // Files teammates send through a server wait in the inbox to be accepted or declined.
             fileShareSink = { request, server -> fileShares.receive(request, server.id, server.name) },
+            fileShareAckSink = { ack, _ -> fileShares.answered(ack) },
         )
     }
 

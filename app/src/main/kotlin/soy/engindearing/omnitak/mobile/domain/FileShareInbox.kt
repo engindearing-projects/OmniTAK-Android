@@ -4,8 +4,11 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -13,6 +16,7 @@ import soy.engindearing.omnitak.mobile.data.CotXml
 import soy.engindearing.omnitak.mobile.data.FileShareXml
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Files teammates offer this phone through a TAK server (`b-f-t-r`): who sent what, waiting for the
@@ -20,7 +24,8 @@ import java.util.UUID
  * its SHA-256 (`/Marti/sync/content?hash=`), never from the address the offer names, so an offer
  * can't send the phone to a host of the sender's choosing; the file is kept only if it matches the
  * hash and size offered, then imported as a data package. When the sender asked for an answer
- * (`ackrequest`), it gets ATAK's (`b-f-t-a`), through the same server.
+ * (`ackrequest`), it gets ATAK's (`b-f-t-a`), through the same server. The answers to files this
+ * phone offered come out of [answers].
  */
 class FileShareInbox(
     private val scope: CoroutineScope,
@@ -57,6 +62,16 @@ class FileShareInbox(
         val receivedAtMs: Long,
         val state: State,
     )
+
+    /** What someone this phone sent a file to answered. */
+    data class Answer(val callsign: String, val name: String, val success: Boolean, val reason: String)
+
+    /** Offers this phone made, by the uid their answer comes under: (callsign, file name). */
+    private val offeredByAck = ConcurrentHashMap<String, Pair<String, String>>()
+    private val _answers = MutableSharedFlow<Answer>(extraBufferCapacity = 32)
+
+    /** Answers to the files this phone offered, as they come. */
+    val answers: SharedFlow<Answer> = _answers.asSharedFlow()
 
     private val _offers = MutableStateFlow<List<Offer>>(emptyList())
     /** Offers not yet dismissed, oldest first. */
@@ -111,6 +126,17 @@ class FileShareInbox(
         val offer = _offers.value.firstOrNull { it.id == id && it.state == State.Offered } ?: return
         _offers.update { list -> list.filterNot { it.id == id } }
         scope.launch(io) { answer(offer, success = false, reason = DECLINED) }
+    }
+
+    /** This phone offered [name] to [callsign], asking for an answer under [ackUid]. */
+    fun sent(ackUid: String, callsign: String, name: String) {
+        offeredByAck[ackUid] = callsign to name
+    }
+
+    /** An answer (b-f-t-a) came; one to an offer this phone made is passed on to [answers]. */
+    fun answered(ack: FileShareXml.Ack) {
+        val (callsign, name) = offeredByAck.remove(ack.ackUid) ?: return
+        _answers.tryEmit(Answer(callsign, name, ack.success, ack.reason))
     }
 
     /** Take a finished offer off the list. */

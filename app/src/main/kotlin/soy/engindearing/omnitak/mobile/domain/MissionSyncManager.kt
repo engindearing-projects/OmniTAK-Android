@@ -49,7 +49,7 @@ class MissionSyncManager(
      * client certificate, or with a stored username and password, which
      * reach the API through the enrollment port (iOS #169 parity).
      */
-    private fun enabledServers(): List<TAKServer> =
+    internal fun enabledServers(): List<TAKServer> =
         serverManager.servers.value.filter {
             it.enabled && it.useTLS && (it.certificateName != null || it.hasStoredCredentials)
         }
@@ -107,12 +107,13 @@ class MissionSyncManager(
                     client.connect()
                     client.uploadDataPackage(zipBytes, filename, creatorUid)
                 }
-                val hash = attempt.getOrNull()
-                if (hash != null) {
+                val uploaded = attempt.getOrNull()
+                if (uploaded != null) {
                     return@withContext UploadOutcome.Hash(
-                        hash = hash,
+                        hash = uploaded.hash,
                         serverId = server.id,
                         serverName = server.name,
+                        url = uploaded.url,
                     )
                 }
             }
@@ -126,6 +127,29 @@ class MissionSyncManager(
             UploadOutcome.Failed(
                 reason = lastFailure?.message ?: "All ${candidates.size} server(s) refused the upload"
             )
+        }
+    }
+
+    /**
+     * [uploadDataPackage] to one server, [serverId], for sending to chosen people: as ATAK does,
+     * the package is then marked `private`, so the server lists it to the one who sent it only
+     * (best effort: a server that refuses the mark still holds the package).
+     */
+    suspend fun uploadPackageForPeople(
+        serverId: String,
+        zipBytes: ByteArray,
+        filename: String,
+        creatorUid: String,
+    ): UploadOutcome {
+        val sv = enabledServers().firstOrNull { it.id == serverId } ?: return UploadOutcome.NoServer
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val client = TakRestApiClient(sv, certVault)
+                client.connect()
+                val uploaded = client.uploadDataPackage(zipBytes, filename, creatorUid)
+                runCatching { client.setTool(uploaded.hash, "private") }
+                UploadOutcome.Hash(uploaded.hash, sv.id, sv.name, uploaded.url)
+            }.getOrElse { UploadOutcome.Failed(it.message ?: it.javaClass.simpleName) }
         }
     }
 
@@ -299,7 +323,8 @@ data class AggregatedPackage(
  * juggling at the UI layer.
  */
 sealed interface UploadOutcome {
-    data class Hash(val hash: String, val serverId: String, val serverName: String) : UploadOutcome
+    /** [url] is the package's address as the server answered the upload, when it gave one. */
+    data class Hash(val hash: String, val serverId: String, val serverName: String, val url: String? = null) : UploadOutcome
     data object NoServer : UploadOutcome
     data class Failed(val reason: String) : UploadOutcome
 }

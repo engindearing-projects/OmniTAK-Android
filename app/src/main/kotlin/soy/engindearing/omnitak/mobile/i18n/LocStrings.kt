@@ -276,6 +276,10 @@ internal object LocStrings {
         "fileshare.downloading" to "Downloading “%s”…",
         "fileshare.imported" to "“%s” is in. What it holds is listed under Data packages in the Servers tab.",
         "fileshare.failed" to "“%1\$s” didn't come in. %2\$s",
+        "send.title" to "Send %s as a data package to…",
+        "send.sent" to "Offered to %d. They'll be asked to accept it.",
+        "send.answer.ok" to "%1\$s received “%2\$s”",
+        "send.answer.no" to "%1\$s didn't take “%2\$s”: %3\$s",
         // --- Onboarding navigation ---
         "onboarding.skip" to "Skip",
         "onboarding.continue" to "Continue",

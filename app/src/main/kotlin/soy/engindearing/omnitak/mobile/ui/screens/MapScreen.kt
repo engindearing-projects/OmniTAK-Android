@@ -418,6 +418,8 @@ fun MapScreen(
     val lassoSelection by lassoService.current.collectAsState()
     var lassoActionsOpen by remember { mutableStateOf(false) }
     var contactPickerOpen by remember { mutableStateOf(false) }
+    // Lasso → "Send as Data Package…": who to offer the package to.
+    var packageSendOpen by remember { mutableStateOf(false) }
     val appContext = LocalContext.current.applicationContext
     // Every "user picked Lasso Select" is one request, taken here when
     // lassoMode flips on. One asked for from another tab is still waiting
@@ -1542,6 +1544,18 @@ fun MapScreen(
                         }
                     }
                 },
+                onSendToPeople = run {
+                    val anyEnabledTls = app.serverManager.servers.collectAsState().value
+                        .any { it.enabled && it.useTLS && it.certificateName != null }
+                    if (!anyEnabledTls || selectedEvents.isEmpty()) {
+                        null
+                    } else {
+                        {
+                            lassoActionsOpen = false
+                            packageSendOpen = true
+                        }
+                    }
+                },
                 onExportKML = {
                     lassoActionsOpen = false
                     if (selectedEvents.isEmpty()) {
@@ -1638,6 +1652,88 @@ fun MapScreen(
                 },
             )
         }
+        if (packageSendOpen) {
+            // The people a package can go to: each reachable through a server that holds
+            // packages (TLS, with a certificate or a login), as ATAK sends through a server.
+            // Taken once as the picker opens: each position report changes the contacts, and
+            // a new list would clear the people already ticked.
+            val recipients = remember {
+                soy.engindearing.omnitak.mobile.domain.PackageSend.recipients(
+                    contacts.values,
+                    app.missionSyncManager.enabledServers(),
+                    userPrefs.selfUid.takeIf { it.isNotBlank() },
+                )
+            }
+            val byUid = remember(recipients) { recipients.associateBy { it.uid } }
+            val candidates = remember(byUid) { contacts.values.filter { it.uid in byUid } }
+            val selected = lassoSelection.markerIDs
+            soy.engindearing.omnitak.mobile.ui.components.ContactPickerDialog(
+                title = Loc.t("send.title", "${lassoSelection.totalCount} item(s)"),
+                candidates = candidates,
+                excludeUids = selected,
+                onDismiss = { packageSendOpen = false },
+                onConfirm = { destUids ->
+                    packageSendOpen = false
+                    val people = destUids.mapNotNull { byUid[it] }
+                    val events = selected.mapNotNull { contacts[it] }
+                    if (people.isEmpty() || events.isEmpty()) {
+                        toast("No recipients selected")
+                        return@ContactPickerDialog
+                    }
+                    val ctx = appContext
+                    scope.launch {
+                        val name = "lasso-${events.size}-${System.currentTimeMillis()}"
+                        val file = withContext(Dispatchers.IO) {
+                            soy.engindearing.omnitak.mobile.domain.LassoExporters.writeMissionPackage(
+                                context = ctx,
+                                name = name,
+                                events = events,
+                            )
+                        }
+                        val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                        val me = app.userPrefsStore.ensureSelfUid()
+                        val fix = app.locationProvider.effectiveFix()
+                        var sent = 0
+                        var problem: String? = null
+                        people.groupBy { it.serverId }.forEach { (serverId, group) ->
+                            val outcome = app.missionSyncManager.uploadPackageForPeople(serverId, bytes, file.name, me)
+                            val server = app.serverManager.servers.value.firstOrNull { it.id == serverId }
+                            if (outcome !is soy.engindearing.omnitak.mobile.domain.UploadOutcome.Hash || server == null) {
+                                val why = (outcome as? soy.engindearing.omnitak.mobile.domain.UploadOutcome.Failed)?.reason
+                                problem = "Upload failed: ${why ?: "no server"}"
+                                return@forEach
+                            }
+                            val url = soy.engindearing.omnitak.mobile.domain.PackageSend.packageUrl(server, outcome.hash, outcome.url)
+                            group.forEach { person ->
+                                val ackUid = java.util.UUID.randomUUID().toString()
+                                val xml = soy.engindearing.omnitak.mobile.data.FileShareXml.buildRequest(
+                                    filename = file.name,
+                                    name = name,
+                                    senderUrl = url,
+                                    sizeInBytes = bytes.size.toLong(),
+                                    sha256 = outcome.hash,
+                                    selfUid = me,
+                                    selfCallsign = userPrefs.callsign,
+                                    recipientCallsign = person.callsign,
+                                    ackUid = ackUid,
+                                    lat = fix?.lat ?: 0.0,
+                                    lon = fix?.lon ?: 0.0,
+                                    hae = fix?.altitudeM ?: soy.engindearing.omnitak.mobile.data.CotXml.UNKNOWN_METERS,
+                                )
+                                if (app.serverManager.sendCoT(xml, serverId)) {
+                                    app.fileShares.sent(ackUid, person.callsign, name)
+                                    sent++
+                                } else {
+                                    problem = "Not offered to ${person.callsign}: ${server.name} isn't connected"
+                                }
+                            }
+                        }
+                        if (sent > 0) toast(Loc.t("send.sent", sent)) else problem?.let { toast(it) }
+                    }
+                },
+            )
+        }
+
         if (contactPickerOpen) {
             // Snapshot the events the lasso captured AND the rest of
             // ContactStore so the picker has someone to send TO. We

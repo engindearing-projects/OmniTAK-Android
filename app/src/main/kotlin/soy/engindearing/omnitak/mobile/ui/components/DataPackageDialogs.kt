@@ -1,5 +1,6 @@
 package soy.engindearing.omnitak.mobile.ui.components
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -8,6 +9,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -24,7 +26,8 @@ import soy.engindearing.omnitak.mobile.ui.theme.TacticalAccent
 /**
  * What the app says about data packages wherever the person is: a file a teammate offers (who sent
  * what, with Accept and Decline), then how it went; and what a data package opened, shared or
- * picked here brought in. One dialog at a time, oldest first.
+ * picked here brought in. One dialog at a time, oldest first. What the people this phone sent a
+ * package to answered comes as a short note.
  */
 @Composable
 fun DataPackageDialogs() {
@@ -32,6 +35,16 @@ fun DataPackageDialogs() {
     val offers by app.fileShares.offers.collectAsState()
     val reports by app.dataPackages.reports.collectAsState()
     val packages by app.dataPackages.packages.collectAsState()
+
+    val context = LocalContext.current
+    // What the people this phone sent a package to answered.
+    LaunchedEffect(Unit) {
+        app.fileShares.answers.collect { a ->
+            val text = if (a.success) Loc.t("send.answer.ok", a.callsign, a.name)
+            else Loc.t("send.answer.no", a.callsign, a.name, a.reason)
+            Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        }
+    }
 
     val offer = offers.firstOrNull()
     if (offer != null) {

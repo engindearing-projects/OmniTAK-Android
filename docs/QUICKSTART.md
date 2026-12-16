@@ -170,6 +170,7 @@ A data package is a `.zip` file of map items: markers, shapes, KML/KMZ, MBTiles 
 - **Import one.** Servers tab, **Import data package**, or open or share the `.zip` from your Files app or another app. Markers and shapes go on the map (yours only: they are not sent to the team), maps and images go to your map overlays, icon sets to your icon sets, and a map source becomes your Custom basemap when its tiles are https. Whatever OmniTAK can't use (a PDF of orders, a spreadsheet) is kept under **Servers > Data packages**, where you can open it in another app or share it.
 - **Receive one.** When a teammate sends you a file through your server, OmniTAK says who sent what and how big it is. **Accept** downloads it from your server, checks it is the exact file that was offered, and imports it; **Decline** doesn't. Either way the sender's app is told.
 - **Download one from your server.** Open **Mission sync** from the tools menu: the data packages on your server are listed, each with a **Download** button.
+- **Send one.** Lasso the markers you want to send (Tools, Lasso Select), tap the selection, choose **Send as Data Package…** and pick who gets it. OmniTAK uploads the package to your server and offers it to each of them; you see a note as each one takes it.
 
 To remove a package, open **Servers > Data packages** and tap **Remove**: its markers and shapes leave the map and its kept files are deleted. Maps and icon sets it brought in are removed from their own screens.
 

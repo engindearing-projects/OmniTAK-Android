@@ -1,8 +1,11 @@
 package soy.engindearing.omnitak.mobile.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -171,5 +174,18 @@ class FileShareInboxTest {
         // Once that one is done, the same file may be offered again.
         inbox.receive(request, "srv-1", "HQ")
         assertEquals(3, inbox.offers.value.size)
+    }
+
+    @Test fun answers_to_this_phone_s_offers_are_passed_on() = runTest {
+        val inbox = inbox(Calls(), StandardTestDispatcher(testScheduler), this)
+        val answers = mutableListOf<FileShareInbox.Answer>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { inbox.answers.collect { answers += it } }
+        inbox.sent("ack-9", "BRAVO", "Recon")
+        inbox.answered(FileShareXml.Ack("ack-unknown", "x", true, "Recon", "", hash, 1))
+        inbox.answered(FileShareXml.Ack("ack-9", "ANDROID-bravo", false, "Recon", "Declined", hash, 1))
+        // Answered once: a second answer to the same offer is not passed on.
+        inbox.answered(FileShareXml.Ack("ack-9", "ANDROID-bravo", true, "Recon", "", hash, 1))
+        runCurrent()
+        assertEquals(listOf(FileShareInbox.Answer("BRAVO", "Recon", false, "Declined")), answers)
     }
 }
