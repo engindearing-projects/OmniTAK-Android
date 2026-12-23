@@ -12,22 +12,30 @@ import soy.engindearing.omnitak.mobile.data.CoTSource
  */
 class ContactStoreSentFromHereTest {
 
-    private fun event(uid: String, source: CoTSource? = null) =
-        CoTEvent(uid = uid, type = "a-f-G-U-C", lat = 38.9, lon = -77.0, source = source)
+    private fun event(uid: String, source: CoTSource? = null, ownedHere: Boolean = false) =
+        CoTEvent(uid = uid, type = "a-f-G-U-C", lat = 38.9, lon = -77.0, source = source, ownedHere = ownedHere)
 
-    @Test fun a_marker_dropped_here_was_sent_from_here() {
-        assertTrue(ContactStore.sentFromHere(event("local-1765900000000")))
-        assertTrue(ContactStore.sentFromHere(event("local-fema-1765900000000")))
+    @Test fun a_marker_made_here_was_sent_from_here() {
+        assertTrue(ContactStore.sentFromHere(event("local-1765900000000", CoTSource.LOCAL, ownedHere = true)))
     }
 
-    @Test fun a_marker_saved_from_this_phone_was_sent_from_here() {
-        // A report, or a teammate's marker edited and sent again from the marker sheet.
-        assertTrue(ContactStore.sentFromHere(event("report-spotrep-1", CoTSource.LOCAL)))
-    }
-
-    @Test fun a_teammate_s_marker_was_not() {
+    @Test fun a_teammate_s_marker_was_not_even_with_a_local_uid() {
+        assertFalse(ContactStore.sentFromHere(event("local-1765900000000", CoTSource.takServer("HQ"))))
         assertFalse(ContactStore.sentFromHere(event("ANDROID-abc", CoTSource.takServer("HQ"))))
         assertFalse(ContactStore.sentFromHere(event("MESHTASTIC-1", CoTSource.mesh("Meshtastic"))))
-        assertFalse(ContactStore.sentFromHere(event("ANDROID-abc")))
+    }
+
+    @Test fun a_teammate_s_marker_edited_here_stays_theirs() {
+        val store = ContactStore()
+        store.ingest(event("local-1", CoTSource.takServer("HQ")))
+        store.ingest(event("local-1", CoTSource.LOCAL))
+        assertFalse(ContactStore.sentFromHere(store.contacts.value.getValue("local-1")))
+    }
+
+    @Test fun the_server_s_echo_of_a_marker_made_here_keeps_it_this_phone_s() {
+        val store = ContactStore()
+        store.ingest(event("local-1", CoTSource.LOCAL, ownedHere = true))
+        store.ingest(event("local-1", CoTSource.takServer("HQ")))
+        assertTrue(ContactStore.sentFromHere(store.contacts.value.getValue("local-1")))
     }
 }

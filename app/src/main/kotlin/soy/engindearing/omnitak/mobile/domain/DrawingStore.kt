@@ -43,7 +43,7 @@ class DrawingStore {
                 list + drawing
             } else {
                 val own = list[i].receivedFrom == null
-                list.toMutableList().apply { this[i] = if (own) drawing.copy(receivedFrom = null) else drawing }
+                list.toMutableList().apply { this[i] = if (own) drawing.copy(receivedFrom = null, serverId = null) else drawing }
             }
         }
     }

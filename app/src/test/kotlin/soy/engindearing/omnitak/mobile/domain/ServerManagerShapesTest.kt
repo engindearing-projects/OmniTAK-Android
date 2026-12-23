@@ -131,4 +131,9 @@ class ServerManagerShapesTest {
         plain.ingestFrame(polygon("shape-1", 38.889), server)
         assertEquals(setOf("shape-1"), contactStore.contacts.value.keys)
     }
+
+    @Test fun a_teammate_s_shape_remembers_its_server() {
+        manager.ingestFrame(polygon("shape-1", 38.889), server)
+        assertEquals(server.id, drawings.drawings.value.single().serverId)
+    }
 }

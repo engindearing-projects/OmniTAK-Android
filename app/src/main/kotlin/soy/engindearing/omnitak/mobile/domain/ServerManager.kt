@@ -180,7 +180,7 @@ class ServerManager(
         }
         // A shape is drawn whole, and redrawn when it comes again under its uid, rather than pinned at
         // its anchor point as a contact.
-        val shape = if (deleted == null && drawingStore != null) ShapeXml.parse(xml, receivedFrom = server.name) else null
+        val shape = if (deleted == null && drawingStore != null) ShapeXml.parse(xml, receivedFrom = server.name)?.copy(serverId = server.id) else null
         if (shape != null) drawingStore?.receive(shape)
         CoTParser.parse(xml)?.let { parsed ->
             // #180 — tag the transport at the ingest point so the
