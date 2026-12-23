@@ -46,6 +46,35 @@ fun DataPackageDialogs() {
         }
     }
 
+    val pending by app.dataPackages.pending.collectAsState()
+    pending.firstOrNull()?.let { item ->
+        AlertDialog(
+            onDismissRequest = { app.dataPackages.cancel(item.id) },
+            title = { Text(Loc.t("datapackages.report.title", item.name)) },
+            text = {
+                Column {
+                    Text(Loc.t("datapackages.confirm.body"))
+                    item.preview.servers.forEach {
+                        Spacer(Modifier.height(8.dp))
+                        Text(Loc.t("datapackages.confirm.server", it), color = HostileRed)
+                    }
+                    item.preview.certificates.forEach {
+                        Text(Loc.t("datapackages.confirm.certificate", it), color = HostileRed)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { app.dataPackages.confirm(item.id) }) {
+                    Text(Loc.t("datapackages.confirm.import"), color = TacticalAccent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { app.dataPackages.cancel(item.id) }) { Text(Loc.t("common.cancel")) }
+            },
+        )
+        return
+    }
+
     val offer = offers.firstOrNull()
     if (offer != null) {
         OfferDialog(offer, app.fileShares, packages)
@@ -94,7 +123,8 @@ private fun OfferDialog(
     val fileName = request.filename.ifBlank { request.name }
     when (val state = offer.state) {
         FileShareInbox.State.Offered -> AlertDialog(
-            onDismissRequest = {},
+            // Back or a tap outside puts the offer away without answering it.
+            onDismissRequest = { inbox.dismiss(offer.id) },
             title = { Text(Loc.t("fileshare.title", request.senderCallsign)) },
             text = {
                 Text(Loc.t("fileshare.body", request.senderCallsign, fileName, formatBytes(request.sizeInBytes), offer.serverName))

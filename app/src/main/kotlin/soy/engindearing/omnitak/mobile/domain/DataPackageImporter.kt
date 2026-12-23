@@ -1,5 +1,6 @@
 package soy.engindearing.omnitak.mobile.domain
 
+import soy.engindearing.omnitak.mobile.data.CoTParser
 import soy.engindearing.omnitak.mobile.data.CustomMapSource
 import soy.engindearing.omnitak.mobile.data.DataPackageManifest
 import soy.engindearing.omnitak.mobile.data.DeepLinkImport
@@ -29,7 +30,8 @@ sealed interface DataPackageOrigin {
  * - a nested .zip holding `iconset.xml` is an ATAK icon set;
  * - a `<customMapSource>` XML becomes the Custom basemap when its tiles are https;
  * - a connection package's `.pref` and `.p12` files set up the server they name, only when the
- *   person picked the package themselves;
+ *   person picked the package themselves; so do a basemap, and delete events: a received package
+ *   doesn't change the map's tiles or take anything off the map;
  * - anything else is kept with the package, to be opened or shared from the Data packages list.
  *
  * As in ATAK, a manifest that lists contents has only those entries read (an entry marked
@@ -106,6 +108,7 @@ class DataPackageImporter(
             ?.let { DataPackageZip.read(zip, it, DataPackageManifest.MAX_BYTES) }
             ?.let { DataPackageManifest.parse(it.toString(Charsets.UTF_8)) }
         val items = plan(names, manifest)
+        val picked = origin == DataPackageOrigin.Picked
         val wanted = items.mapTo(HashSet()) { it.zipEntry }
         val entries = DataPackageZip.extract(zip, dir, limits) { it in wanted }
         val byName = items.associateBy { it.zipEntry }
@@ -138,7 +141,10 @@ class DataPackageImporter(
             when {
                 item.isCoT -> {
                     val xml = if (entry.size <= MAX_COT_BYTES) entry.file.readText(Charsets.UTF_8) else null
-                    when (xml?.let { sinks.cot(it, packageName) }) {
+                    if (!picked && xml != null && CoTParser.deleteTarget(xml) != null) {
+                        problems += "$fileName: a received package doesn't take things off the map"
+                        kept += kept(entry, dir)
+                    } else when (xml?.let { sinks.cot(it, packageName) }) {
                         CotKind.MARKER -> { markers++; mapItems += xml; entry.file.delete() }
                         CotKind.SHAPE -> { shapes++; mapItems += xml; entry.file.delete() }
                         CotKind.DELETE -> { deletes++; entry.file.delete() }
@@ -165,6 +171,10 @@ class DataPackageImporter(
                         // One Custom basemap: the first map source that can be it is. The rest stay
                         // with the package.
                         basemap != null -> kept += kept(entry, dir)
+                        !picked -> {
+                            problems += "${mapSource.name}: a received package doesn't change the basemap"
+                            kept += kept(entry, dir)
+                        }
                         url == null -> {
                             problems += "${mapSource.name}: only an https tile server with {z}, {x} and {y} can be the basemap"
                             kept += kept(entry, dir)
@@ -177,7 +187,7 @@ class DataPackageImporter(
                     }
                 }
                 ConnectionPackage.isPref(fileName) || ConnectionPackage.isCertificate(fileName) ->
-                    if (origin == DataPackageOrigin.Picked) connectionFiles += entry else kept += kept(entry, dir)
+                    if (picked) connectionFiles += entry else kept += kept(entry, dir)
                 else -> kept += kept(entry, dir)
             }
         }
@@ -222,6 +232,31 @@ class DataPackageImporter(
         )
     }
 
+    /** The servers and certificates a package would set up, to name them before it is imported. */
+    data class Preview(val servers: List<String>, val certificates: List<String>)
+
+    /** What [zip] would set up if picked here, read without unpacking or changing anything. */
+    fun preview(zip: File): Preview {
+        val names = DataPackageZip.names(zip)
+        val manifest = names.firstOrNull { DataPackageManifest.isManifestEntry(it) }
+            ?.let { DataPackageZip.read(zip, it, DataPackageManifest.MAX_BYTES) }
+            ?.let { DataPackageManifest.parse(it.toString(Charsets.UTF_8)) }
+        val files = plan(names, manifest)
+            .map { it.zipEntry }
+            .filter { ConnectionPackage.isPref(it) || ConnectionPackage.isCertificate(it) }
+        val certificates = files.filter { ConnectionPackage.isCertificate(it) }.map { it.substringAfterLast('/') }
+        val contents = files.mapNotNull { name ->
+            DataPackageZip.read(zip, name, MAX_SETTINGS_BYTES)?.let { name to it }
+        }.toMap()
+        val server = runCatching { ConnectionPackage.plan(contents, "", null)?.server }.getOrNull()
+        val servers = when {
+            server != null -> listOf("${server.host}:${server.port}")
+            files.any { ConnectionPackage.isPref(it) } -> listOf("server settings that can't be read")
+            else -> emptyList()
+        }
+        return Preview(servers, certificates)
+    }
+
     private fun kept(entry: DataPackageZip.Entry, dir: File): Kept =
         Kept(entry.name, entry.file.relativeTo(dir.canonicalFile).path, entry.size)
 
@@ -235,6 +270,9 @@ class DataPackageImporter(
     companion object {
         /** A CoT event is a few KB; a big drawing tens of KB. */
         const val MAX_COT_BYTES = 2L * 1024 * 1024
+
+        /** A preference file or certificate is a few KB. */
+        private const val MAX_SETTINGS_BYTES = 1024 * 1024
 
         /**
          * The entries of a package (by their [names] in the zip) to read, as ATAK picks them: those

@@ -170,4 +170,12 @@ class TakRestApiClientMissionTest {
         val pkg = String(TakRestApiClient.buildMultipartPackage("b", "p.zip", byteArrayOf(1)), Charsets.ISO_8859_1)
         assertTrue(pkg.contains("Content-Type: application/x-zip-compressed\r\n"))
     }
+
+    @org.junit.Test fun an_unreadable_list_of_subscribers_is_an_error_not_an_empty_list() {
+        for (body in listOf("<html>sign in</html>", "", """{"data":[{"unexpected":1}]}""")) {
+            val read = runCatching { client.parseSubscribers(body) }
+            org.junit.Assert.assertTrue(body, read.exceptionOrNull() is TakRestApiClient.ApiException)
+        }
+        org.junit.Assert.assertTrue(client.parseSubscribers("""{"data":[]}""").isEmpty())
+    }
 }

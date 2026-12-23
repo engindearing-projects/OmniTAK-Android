@@ -613,8 +613,11 @@ class TakRestApiClient(
     }
 
     /** `{data:[{clientUid, username, role{type, permissions}}]}`. */
-    internal fun parseSubscribers(body: String): List<MissionSubscriber> =
-        listEnvelope(body).orEmpty().mapNotNull { el ->
+    internal fun parseSubscribers(body: String): List<MissionSubscriber> {
+        // An answer that can't be read must not look like "nobody is subscribed": that takes the
+        // phone out of the mission.
+        val list = listEnvelope(body) ?: throw ApiException("The server's list of subscribers couldn't be read")
+        val subscribers = list.mapNotNull { el ->
             val o = el as? JsonObject ?: return@mapNotNull null
             MissionSubscriber(
                 clientUid = o.str("clientUid") ?: return@mapNotNull null,
@@ -622,6 +625,11 @@ class TakRestApiClient(
                 role = parseRole(o["role"]),
             )
         }
+        if (subscribers.isEmpty() && list.isNotEmpty()) {
+            throw ApiException("The server's list of subscribers couldn't be read")
+        }
+        return subscribers
+    }
 
     /** `{data:{clientUid, role, token}}`: the subscription PUT answers this. */
     internal fun parseSubscribed(body: String): MissionSubscribed {

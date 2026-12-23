@@ -34,6 +34,10 @@ data class Drawing(
     val cotType: String? = null,
     /** Whether [name] is written on the map at the shape: the CoT `<labels_on>` of a shape from the team. */
     val labelsOn: Boolean = false,
+    /** The id of the server a teammate's shape came through; an edit goes back there only. Null for this phone's own. */
+    val serverId: String? = null,
+    /** The CoT event a teammate's shape last arrived as, so an edit sends back what isn't edited here. */
+    val sourceXml: String? = null,
 ) {
     /**
      * This drawing with its [name] written on the map ([label]) when [labelsOn] asks for it and it has no label

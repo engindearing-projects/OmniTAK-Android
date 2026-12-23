@@ -133,7 +133,11 @@ object ShapeXml {
                         val major = parser.getAttributeValue(null, "major")?.toDoubleOrNull()
                         val minor = parser.getAttributeValue(null, "minor")?.toDoubleOrNull()
                         val angle = parser.getAttributeValue(null, "angle")?.toDoubleOrNull() ?: 0.0
-                        if (major != null && minor != null && major > 0 && minor > 0 && major.isFinite() && minor.isFinite()) {
+                        // A NaN or infinite bearing would make every point of the outline NaN, which the
+                        // map refuses with a crash.
+                        if (major != null && minor != null && major > 0 && minor > 0 && major.isFinite() &&
+                            minor.isFinite() && angle.isFinite()
+                        ) {
                             ellipses.add(Ellipse(major, minor, angle))
                         }
                     }
@@ -176,7 +180,7 @@ object ShapeXml {
             labelsOn = labelsOn,
         )
         val centre = if (lat != null && lon != null && valid(lat, lon)) lat to lon else null
-        return when (shapeType) {
+        val shape = when (shapeType) {
             TYPE_POLYLINE -> when {
                 points.size < 2 -> null
                 // Closed: the first point again at the end, as ATAK writes a polygon (and as it reads one).
@@ -209,8 +213,73 @@ object ShapeXml {
                 if (points.size < 2) null
                 else drawing.copy(kind = DrawingKind.LINE, points = points, cotType = TYPE_ROUTE)
             else -> null
-        }
+        } ?: return null
+        // Whatever was worked out above, only real places reach the map.
+        if (!shape.points.all { valid(it.first, it.second) }) return null
+        return shape.copy(sourceXml = xml)
     }
+
+    /** What [build] writes itself, or must not pass on, of a received shape's `<detail>`. */
+    private val REWRITTEN = setOf(
+        "shape", "strokeColor", "strokeWeight", "fillColor", "contact", "labels_on", "archive",
+        "marti", "_flow-tags_", "__forcedelete",
+    )
+
+    /** What a received shape said that a [Drawing] has no field for, to be sent back with an edit. */
+    private class Kept(
+        val detail: String,
+        val vertices: Map<String, String>,
+        val point: Map<String, String>,
+    )
+
+    private fun kept(xml: String): Kept {
+        val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
+        parser.setInput(StringReader(xml))
+        val detail = StringBuilder()
+        val vertices = HashMap<String, String>()
+        var point = emptyMap<String, String>()
+        val open = ArrayList<String>()
+        // How deep the parser was when it entered the element being copied; -1 when not copying.
+        var copyingAt = -1
+        var ev = parser.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            when (ev) {
+                XmlPullParser.START_TAG -> {
+                    val name = parser.name
+                    val attrs = (0 until parser.attributeCount)
+                        .associate { parser.getAttributeName(it) to parser.getAttributeValue(it) }
+                    if (name == "point" && open.lastOrNull() == "event") point = attrs
+                    if (copyingAt < 0 && open.lastOrNull() == "detail" && name !in REWRITTEN) {
+                        // A link with a point is a vertex, rewritten from the drawing; other links are kept.
+                        val at = attrs["point"]
+                        if (name == "link" && at != null) {
+                            vertex(at)?.let { vertices[pointText(it)] = at }
+                        } else {
+                            copyingAt = open.size
+                        }
+                    }
+                    if (copyingAt >= 0) {
+                        detail.append('<').append(name)
+                        attrs.forEach { (k, v) -> detail.append(' ').append(k).append("=\"").append(CotXml.escape(v)).append('"') }
+                        detail.append('>')
+                    }
+                    open.add(name)
+                }
+                XmlPullParser.TEXT -> if (copyingAt >= 0) detail.append(CotXml.escape(parser.text))
+                XmlPullParser.END_TAG -> {
+                    if (open.isNotEmpty()) open.removeAt(open.size - 1)
+                    if (copyingAt >= 0) {
+                        detail.append("</").append(parser.name).append('>')
+                        if (open.size == copyingAt) copyingAt = -1
+                    }
+                }
+            }
+            ev = parser.next()
+        }
+        return Kept(detail.toString(), vertices, point)
+    }
+
+    private fun pointText(p: Pair<Double, Double>): String = String.format(Locale.ROOT, "%.7f,%.7f", p.first, p.second)
 
     /**
      * [drawing] as the CoT event ATAK writes for it, or null when it can't go out: an outline-only shape
@@ -227,18 +296,21 @@ object ShapeXml {
         val weight = String.format(Locale.ROOT, "%.1f", drawing.widthPx)
         val detail = StringBuilder("<detail>")
         val anchor: Pair<Double, Double>
+        // A teammate's shape keeps what it said that isn't edited here: remarks, heights, other detail.
+        val source = drawing.sourceXml?.let { runCatching { kept(it) }.getOrNull() }
+        val vertices = source?.vertices.orEmpty()
         when (drawing.kind) {
             DrawingKind.LINE -> {
                 if (pts.size < 2) return null
                 anchor = boxCentre(pts)
-                pts.forEach { detail.appendLink(it) }
+                pts.forEach { detail.appendLink(it, vertices) }
             }
             DrawingKind.POLYGON -> {
                 if (pts.size < 3) return null
                 anchor = boxCentre(pts)
-                pts.forEach { detail.appendLink(it) }
+                pts.forEach { detail.appendLink(it, vertices) }
                 // A closed u-d-f repeats its first point; a rectangle lists its four corners once.
-                if (type == TYPE_POLYLINE) detail.appendLink(pts.first())
+                if (type == TYPE_POLYLINE) detail.appendLink(pts.first(), vertices)
             }
             DrawingKind.CIRCLE -> {
                 if (pts.size < 2) return null
@@ -263,14 +335,20 @@ object ShapeXml {
         detail.append("<labels_on value=\"").append(drawing.labelsOn).append("\"/>")
         // Kept by ATAK across a restart, as it keeps the shapes it draws itself.
         detail.append("<archive/>")
+        source?.let { detail.append(it.detail) }
         detail.append("</detail>")
+        // Not moved or reshaped: the event's own point, height and accuracy stand.
+        val was = drawing.sourceXml?.let { parse(it, receivedFrom = "") }
+        val at = source?.point?.takeIf { was != null && was.points == drawing.points }.orEmpty()
         return CotXml.buildEvent(
             uid = drawing.id,
             type = type,
             how = "h-e",
-            lat = anchor.first,
-            lon = anchor.second,
-            hae = CotXml.UNKNOWN_METERS,
+            lat = at["lat"]?.toDoubleOrNull() ?: anchor.first,
+            lon = at["lon"]?.toDoubleOrNull() ?: anchor.second,
+            hae = at["hae"]?.toDoubleOrNull() ?: CotXml.UNKNOWN_METERS,
+            ce = at["ce"]?.toDoubleOrNull() ?: CotXml.UNKNOWN_METERS,
+            le = at["le"]?.toDoubleOrNull() ?: CotXml.UNKNOWN_METERS,
             timeIso = CotXml.isoSeconds(nowMs),
             staleIso = CotXml.isoSeconds(nowMs + STALE_SECONDS * 1000L),
             detailXml = detail.toString(),
@@ -284,8 +362,10 @@ object ShapeXml {
         else -> "Circle"
     }
 
-    private fun StringBuilder.appendLink(p: Pair<Double, Double>) {
-        append("<link point=\"").append(String.format(Locale.ROOT, "%.7f,%.7f", p.first, p.second)).append("\"/>")
+    /** A vertex; [received] holds the text it arrived as (with its height) for one that hasn't moved. */
+    private fun StringBuilder.appendLink(p: Pair<Double, Double>, received: Map<String, String>) {
+        val at = pointText(p)
+        append("<link point=\"").append(CotXml.escape(received[at] ?: at)).append("\"/>")
     }
 
     /** `lat,lon[,hae…]` as ATAK writes a point (GeoPoint.toString, CotPoint.decimate); null when it isn't one. */

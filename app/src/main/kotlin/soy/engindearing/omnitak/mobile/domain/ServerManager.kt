@@ -202,7 +202,7 @@ class ServerManager(
         }
         // A shape is drawn whole, and redrawn when it comes again under its uid, rather than pinned at
         // its anchor point as a contact.
-        val received = if (deleted == null && drawingStore != null) ShapeXml.parse(xml, receivedFrom = server.name) else null
+        val received = if (deleted == null && drawingStore != null) ShapeXml.parse(xml, receivedFrom = server.name)?.copy(serverId = server.id) else null
         val parsedEvent = CoTParser.parse(xml)
         // An item of a mission this phone follows stays marked as the mission's when it comes again.
         val missionLabel = if (deleted == null) {
@@ -495,6 +495,9 @@ class ServerManager(
     }
 
     private suspend fun peekActiveId(): String? = store.activeServerId.firstOrNull()
+
+    /** The entry already there for [server]'s endpoint ([TAKServer.matchesEndpoint]), if any. */
+    fun serverAt(server: TAKServer): TAKServer? = _servers.value.firstOrNull { it.matchesEndpoint(server) }
 
     fun addServer(server: TAKServer): TAKServer {
         val existing = _servers.value.firstOrNull { it.matchesEndpoint(server) }

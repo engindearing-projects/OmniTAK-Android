@@ -347,6 +347,65 @@ class MissionSubscriptionsTest {
         assertNotNull(contacts.contacts.value["local-1"])
     }
 
+    @Test fun `a mission whose server can't be reached can still be left`() = runTest {
+        val s = subs()
+        subscribed(s)
+        api.failUnsubscribe = true
+        s.unsubscribe(server.id, "OPS").getOrThrow()
+        advanceUntilIdle()
+        assertNull(s.find(server.id, "OPS"))
+        assertNull(contacts.contacts.value["m1"])
+    }
+
+    @Test fun `an item that didn't arrive is asked for again at the next catch-up`() = runTest {
+        val s = subs()
+        subscribed(s)
+        nowMs += 60_000
+        api.changes = listOf(
+            MissionChange(MissionChange.ADD_CONTENT, "OPS", nowMs - 1_000, contentUid = "m2", item = MissionItemInfo("m2", "a-h-G", "Hostile 2")),
+        )
+        val m2 = api.latest.remove("m2")!!
+        s.catchUp(server.id)
+        advanceUntilIdle()
+        assertNull(contacts.contacts.value["m2"])
+        api.changes = emptyList()
+        api.latest["m2"] = m2
+        s.catchUp(server.id)
+        advanceUntilIdle()
+        assertEquals(label(), contacts.contacts.value["m2"]?.source?.detail)
+    }
+
+    @Test fun `what was on the map before subscribing stays after leaving`() = runTest {
+        contacts.ingest(CoTEvent(uid = "m1", type = "a-h-G", lat = 1.0, lon = 2.0, source = CoTSource.takServer("HQ")))
+        val s = subs()
+        subscribed(s)
+        s.unsubscribe(server.id, "OPS").getOrThrow()
+        advanceUntilIdle()
+        assertNotNull(contacts.contacts.value["m1"])
+        assertTrue(drawings.drawings.value.none { it.id == "s1" })
+    }
+
+    @Test fun `this phone's own shape in a mission is back after a restart, unless it was deleted here`() = runTest {
+        val first = subs()
+        subscribed(first)
+        drawings.add(soy.engindearing.omnitak.mobile.data.Drawing("mine", soy.engindearing.omnitak.mobile.data.DrawingKind.LINE, points = listOf(1.0 to 1.0, 2.0 to 2.0)))
+        first.addItem(server.id, "OPS", "mine", shape("mine"), MissionItemInfo("mine"))
+        advanceUntilIdle()
+        first.saveNow()
+        drawings.clear()
+        val again = subs()
+        again.restore()
+        advanceUntilIdle()
+        assertNull(drawings.drawings.value.single { it.id == "mine" }.receivedFrom)
+        drawings.remove("mine")
+        advanceUntilIdle()
+        again.saveNow()
+        val third = subs()
+        third.restore()
+        advanceUntilIdle()
+        assertTrue(drawings.drawings.value.none { it.id == "mine" })
+    }
+
     @Test fun `an item two missions hold stays on the map until neither does`() = runTest {
         api.missions["OPS2"] = api.missions["OPS"]!!.copy(name = "OPS2", files = emptyList())
         api.cots["OPS2"] = api.cots["OPS"]!!
@@ -437,6 +496,7 @@ class MissionSubscriptionsTest {
         /** name -> (password, token) for missions with a password or an invitation's token. */
         val passwords = mutableMapOf<String, Pair<String, String>>()
         var changes: List<MissionChange> = emptyList()
+        var failUnsubscribe = false
         val calls = mutableListOf<String>()
 
         private fun known(name: String) = missions[name] ?: throw TakRestApiClient.ApiException("not found", httpCode = 404)
@@ -488,6 +548,7 @@ class MissionSubscriptionsTest {
 
         override suspend fun unsubscribe(serverId: String, name: String, clientUid: String, token: String?) {
             calls += "unsubscribe $name $clientUid $token"
+            if (failUnsubscribe) throw java.io.IOException("unreachable")
             roles[name]?.removeAll { it.clientUid == clientUid }
         }
 
@@ -511,7 +572,7 @@ class MissionSubscriptionsTest {
             filename: String,
             contentType: String,
             creatorUid: String,
-            token: String?,
+            token: String?, restricted: Boolean,
         ): String {
             calls += "addFile $name $filename $contentType ${bytes.size} by=$creatorUid token=$token"
             return "abc"

@@ -339,6 +339,10 @@ object GeoPDFParser {
     }
 }
 
+/** The most of an overlay image, or of a KMZ unpacked, that is read into memory. */
+private const val MAX_OVERLAY_BYTES = 256L * 1024 * 1024
+private const val TOO_BIG = "That file is too big to open as an overlay."
+
 class RasterOverlayStore(context: Context) {
     private val dir = File(context.filesDir, "raster_overlays").apply { mkdirs() }
     private val metaFile = File(dir, "rasters.json")
@@ -394,7 +398,7 @@ class RasterOverlayStore(context: Context) {
     suspend fun importGeoTIFF(source: File, displayName: String): Boolean {
         _isImporting.value = true; _lastError.value = null
         return try {
-            val bytes = withContext(Dispatchers.IO) { source.readBytes() }
+            val bytes = withContext(Dispatchers.IO) { readOverlayFile(source) }
             val box = GeoTIFFParser.bounds(bytes)
             if (box == null) {
                 _lastError.value = "That TIFF isn't georeferenced (no GeoTIFF tags), or its projection isn't supported (WGS84 / Web Mercator only)."
@@ -475,7 +479,7 @@ class RasterOverlayStore(context: Context) {
     suspend fun importGeoPDF(source: File, displayName: String): Boolean {
         _isImporting.value = true; _lastError.value = null
         return try {
-            val bytes = withContext(Dispatchers.IO) { source.readBytes() }
+            val bytes = withContext(Dispatchers.IO) { readOverlayFile(source) }
             val box = GeoPDFParser.bounds(bytes)
             if (box == null) {
                 _lastError.value = "That PDF isn't georeferenced (no GeoPDF /VP /Measure /GPTS registration)."
@@ -527,16 +531,21 @@ class RasterOverlayStore(context: Context) {
         }
     }.getOrNull()
 
+    private fun readOverlayFile(source: File): ByteArray =
+        source.inputStream().use { it.readAtMost(MAX_OVERLAY_BYTES) } ?: error(TOO_BIG)
+
     /** Returns (kmlBytes, resourceName→bytes). For plain KML, resources is empty. */
     private fun unzipKmz(source: File, displayName: String): Pair<ByteArray, Map<String, ByteArray>> {
-        if (!displayName.lowercase().endsWith(".kmz")) return source.readBytes() to emptyMap()
+        if (!displayName.lowercase().endsWith(".kmz")) return readOverlayFile(source) to emptyMap()
         var kml: ByteArray = ByteArray(0)
         val res = HashMap<String, ByteArray>()
+        var left = MAX_OVERLAY_BYTES
         ZipInputStream(source.inputStream()).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
-                    val bytes = zis.readBytes()
+                    val bytes = zis.readAtMost(left) ?: error(TOO_BIG)
+                    left -= bytes.size
                     if (entry.name.lowercase().endsWith(".kml")) { if (kml.isEmpty()) kml = bytes } else res[entry.name] = bytes
                 }
                 entry = zis.nextEntry

@@ -59,6 +59,8 @@ interface MissionApi {
         contentType: String,
         creatorUid: String,
         token: String?,
+        /** The mission has a password or takes invitations only: the file must not be listed to everyone. */
+        restricted: Boolean,
     ): String
 }
 
@@ -108,6 +110,10 @@ class MissionSubscriptions(
         val xml: String? = null,
         /** This phone's own marker or shape, in the mission. */
         val own: Boolean = false,
+        /** It was on the map before this phone subscribed: leaving the mission doesn't take it off. */
+        val keep: Boolean = false,
+        /** An own item deleted on this phone: a restart or catch-up doesn't bring it back. */
+        val deletedHere: Boolean = false,
     )
 
     @Serializable
@@ -160,6 +166,8 @@ class MissionSubscriptions(
         data class Removed(override val missionName: String) : Note
         data class RoleChanged(override val missionName: String, val role: MissionRole) : Note
         data class CatchUpFailed(override val missionName: String, val reason: String) : Note
+        /** Left on this phone, though the server couldn't be told. */
+        data class LeftOffline(override val missionName: String, val reason: String) : Note
     }
 
     /** What the mission screen shows. */
@@ -243,13 +251,37 @@ class MissionSubscriptions(
     private var saveJob: Job? = null
     private val saveLock = Any()
 
+    /** The last notice being applied: each waits for the one before it, so they apply as they came. */
+    private var lastNotice: Job? = null
+
+    init {
+        contactStore.addRemoveListener(::deletedOnMap)
+        drawingStore.addRemoveListener(::deletedOnMap)
+    }
+
+    private fun deletedOnMap(uid: String) {
+        if (_subscriptions.value.none { it.items[uid]?.own == true }) return
+        _subscriptions.update { list ->
+            list.map { s ->
+                val item = s.items[uid]?.takeIf { it.own } ?: return@map s
+                s.copy(items = s.items + (uid to item.copy(xml = null, deletedHere = true)))
+            }
+        }
+        saveSoon()
+    }
+
     /** Read what was kept and put each mission's markers and shapes back on the map. Call once, as the app starts. */
     suspend fun restore() = withContext(io) {
         work.withLock {
             val kept = storage.load()
             _subscriptions.value = kept
             reindex()
-            kept.forEach { s -> s.items.values.forEach { item -> item.xml?.let { putOnMap(it, s.label) } } }
+            kept.forEach { s ->
+                s.items.values.forEach { item ->
+                    val xml = item.xml ?: return@forEach
+                    if (item.own) putOwnBack(xml) else putOnMap(xml, s.label)
+                }
+            }
             if (kept.isNotEmpty()) Log.i(TAG, "Restored ${kept.size} mission subscription(s)")
         }
     }
@@ -283,9 +315,13 @@ class MissionSubscriptions(
 
     override fun notice(xml: String, server: TAKServer) {
         val notice = MissionXml.parseNotice(xml) ?: return
-        scope.launch(io) {
-            runCatching { handle(notice, server) }
-                .onFailure { Log.w(TAG, "Mission notice for ${notice.missionName} not applied: ${it.javaClass.simpleName}: ${it.message}") }
+        synchronized(saveLock) {
+            val before = lastNotice
+            lastNotice = scope.launch(io) {
+                before?.join()
+                runCatching { handle(notice, server) }
+                    .onFailure { Log.w(TAG, "Mission notice for ${notice.missionName} not applied: ${it.javaClass.simpleName}: ${it.message}") }
+            }
         }
     }
 
@@ -428,7 +464,8 @@ class MissionSubscriptions(
                         ?: runCatching { api.subscribers(serverId, name, keptToken) }.getOrNull()
                             ?.firstOrNull { it.clientUid == self }?.role
                         ?: detail.defaultRole
-                    val events = runCatching { api.cot(serverId, name, keptToken) }.getOrDefault(emptyList())
+                    val read = runCatching { api.cot(serverId, name, keptToken) }
+                    val events = read.getOrDefault(emptyList())
                     val started = now()
                     val base = existing ?: Subscription(serverId = serverId, serverName = serverName, name = name)
                     val subscription = reconcile(
@@ -443,7 +480,10 @@ class MissionSubscriptions(
                         ),
                         detail,
                         events,
-                    ).copy(syncedAtMs = started)
+                        already = if (existing != null) emptySet() else
+                            (detail.items.map { it.uid } + events.mapNotNull { uidOf(it) })
+                                .filterTo(HashSet()) { !ownHere(it) && onMapAlready(it) },
+                    ).copy(syncedAtMs = if (read.isSuccess) started else 0L)
                     replace(subscription)
                     _invitations.update { list -> list.filterNot { it.key == subscription.key } }
                     Log.i(TAG, "Subscribed to mission $name on $serverName as ${role?.type}: ${subscription.items.size} items, ${subscription.files.size} files")
@@ -459,9 +499,14 @@ class MissionSubscriptions(
                 val s = find(serverId, name) ?: return@withLock
                 try {
                     api.unsubscribe(serverId, name, selfUid(), s.token)
-                } catch (e: TakRestApiClient.ApiException) {
-                    // Not subscribed there any more (taken out, or the mission is gone): leaving is done.
-                    if (e.httpCode != 404) throw Problem.Failed(e.message ?: e.javaClass.simpleName)
+                } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // 404: not subscribed there any more (taken out, or the mission is gone). Anything
+                    // else: the server can't be told, which mustn't keep the mission on this phone.
+                    if ((e as? TakRestApiClient.ApiException)?.httpCode != 404) {
+                        _notes.tryEmit(Note.LeftOffline(name, e.message ?: e.javaClass.simpleName))
+                    }
                 }
                 drop(s)
             }
@@ -504,7 +549,7 @@ class MissionSubscriptions(
         val sent = runCatching { send(addressed, serverId) }.getOrDefault(false)
         if (sent) work.withLock {
             find(serverId, name)?.let { current ->
-                replace(current.copy(items = current.items + (uid to Item(info.copy(uid = uid), xml = null, own = true))))
+                replace(current.copy(items = current.items + (uid to Item(info.copy(uid = uid), xml = xml, own = true))))
             }
         }
         return sent
@@ -528,7 +573,7 @@ class MissionSubscriptions(
         withContext(io) {
             runCatching {
                 val s = find(serverId, name) ?: throw Problem.Failed("not subscribed")
-                api.addFile(serverId, name, bytes, filename, contentType, selfUid(), s.token)
+                api.addFile(serverId, name, bytes, filename, contentType, selfUid(), s.token, s.passwordProtected || s.inviteOnly)
             }
         }
 
@@ -551,7 +596,7 @@ class MissionSubscriptions(
                 val s = find(serverId, name) ?: throw Problem.Failed("not subscribed")
                 val started = now()
                 val detail = api.mission(serverId, name, s.token)
-                val events = runCatching { api.cot(serverId, name, s.token) }.getOrDefault(emptyList())
+                val events = api.cot(serverId, name, s.token)
                 val updated = reconcile(s, detail, events).copy(syncedAtMs = started)
                 replace(updated)
                 updated
@@ -601,9 +646,9 @@ class MissionSubscriptions(
             .coerceAtMost(MAX_CATCH_UP_SECONDS)
         val updated = if (s.syncedAtMs <= 0L || secondsAgo >= MAX_CATCH_UP_SECONDS) {
             val detail = api.mission(serverId, name, s.token)
-            reconcile(s, detail, runCatching { api.cot(serverId, name, s.token) }.getOrDefault(emptyList()))
+            reconcile(s, detail, api.cot(serverId, name, s.token))
         } else {
-            apply(s, api.changes(serverId, name, secondsAgo, s.token))
+            fetchMissing(apply(s, api.changes(serverId, name, secondsAgo, s.token)))
         }
         val roled = mine.role?.let { role ->
             if (role != s.role) _notes.tryEmit(Note.RoleChanged(name, role))
@@ -628,18 +673,19 @@ class MissionSubscriptions(
             when {
                 c.isAdd && uid != null -> {
                     val info = c.item ?: MissionItemInfo(uid)
-                    if (ownHere(uid)) {
-                        items[uid] = Item(info, own = true)
+                    val was = items[uid]
+                    if (ownHere(uid) || was?.own == true) {
+                        items[uid] = Item(info, xml = was?.xml, own = true, deletedHere = was?.deletedHere == true)
                         fetch -= uid
                     } else {
-                        items[uid] = Item(info, xml = items[uid]?.xml)
+                        items[uid] = Item(info, xml = was?.xml, keep = was?.keep == true)
                         fetch += uid
                     }
                 }
                 c.isRemove && uid != null -> {
                     val gone = items.remove(uid)
                     fetch -= uid
-                    if (gone != null && !gone.own) takeOffMap(uid, except = s.key)
+                    if (gone != null && !gone.own && !gone.keep) takeOffMap(uid, except = s.key)
                 }
                 c.isAdd && file != null -> {
                     files.removeAll { it.hash.equals(file.hash, ignoreCase = true) }
@@ -651,7 +697,7 @@ class MissionSubscriptions(
         if (fetch.isNotEmpty()) {
             val fetched = fetchItems(s, fetch)
             for (uid in fetch) {
-                val xml = fetched[uid] ?: continue
+                val xml = freshest(s.key, uid, fetched[uid] ?: continue) ?: continue
                 val item = items[uid] ?: continue
                 items[uid] = item.copy(xml = xml)
                 putOnMap(xml, s.label)
@@ -660,25 +706,46 @@ class MissionSubscriptions(
         return s.copy(items = items, files = files)
     }
 
+    /** Teammates' items whose event never arrived (a fetch that failed) are asked for again. */
+    private suspend fun fetchMissing(s: Subscription): Subscription {
+        val missing = s.items.filterValues { !it.own && it.xml == null }.keys
+        if (missing.isEmpty()) return s
+        val fetched = fetchItems(s, missing)
+        val items = s.items.toMutableMap()
+        for ((uid, xml) in fetched) {
+            val item = items[uid] ?: continue
+            items[uid] = item.copy(xml = xml)
+            putOnMap(xml, s.label)
+        }
+        return s.copy(items = items)
+    }
+
     /**
      * [s] made to match the whole mission as the server answers it ([detail] and its [events]):
      * items no longer in it leave the map, the rest go on it.
      */
-    private fun reconcile(s: Subscription, detail: TakMissionDetail, events: List<String>): Subscription {
+    private fun reconcile(
+        s: Subscription,
+        detail: TakMissionDetail,
+        events: List<String>,
+        already: Set<String> = emptySet(),
+    ): Subscription {
         val byUid = events.mapNotNull { xml -> uidOf(xml)?.let { it to xml } }.toMap()
         val listed = detail.items.associateBy { it.uid } + byUid.keys.filter { it !in detail.items.map { i -> i.uid } }
             .associateWith { MissionItemInfo(it) }
         val items = LinkedHashMap<String, Item>()
         for ((uid, info) in listed) {
-            if (ownHere(uid)) {
-                items[uid] = Item(info, own = true)
+            val was = s.items[uid]
+            if (ownHere(uid) || was?.own == true) {
+                val gone = was?.deletedHere == true
+                items[uid] = Item(info, xml = if (gone) null else byUid[uid] ?: was?.xml, own = true, deletedHere = gone)
             } else {
-                val xml = byUid[uid] ?: s.items[uid]?.xml
-                items[uid] = Item(info, xml = xml)
+                val xml = freshest(s.key, uid, byUid[uid] ?: was?.xml)
+                items[uid] = Item(info, xml = xml, keep = was?.keep == true || uid in already)
                 xml?.let { putOnMap(it, s.label) }
             }
         }
-        s.items.forEach { (uid, item) -> if (uid !in items && !item.own) takeOffMap(uid, except = s.key) }
+        s.items.forEach { (uid, item) -> if (uid !in items && !item.own && !item.keep) takeOffMap(uid, except = s.key) }
         return s.copy(items = items, files = detail.files)
     }
 
@@ -703,6 +770,45 @@ class MissionSubscriptions(
         if (contact != null && ContactStore.sentFromHere(contact)) return true
         return drawingStore.drawings.value.any { it.id == uid && it.receivedFrom == null }
     }
+
+    /** This phone's own item from a mission, back on the map as its own when nothing else holds it. */
+    private fun putOwnBack(xml: String) {
+        val shape = ShapeXml.parse(xml, receivedFrom = "")
+        if (shape != null) {
+            if (drawingStore.drawings.value.none { it.id == shape.id }) {
+                drawingStore.receive(shape.copy(receivedFrom = null))
+            }
+            return
+        }
+        val event = CoTParser.parse(xml) ?: return
+        if (event.uid !in contactStore.contacts.value) {
+            contactStore.ingest(event.copy(source = CoTSource.LOCAL, ownedHere = true))
+        }
+    }
+
+    /** Whether the map already shows [uid] from somewhere other than a mission or this phone. */
+    private fun onMapAlready(uid: String): Boolean {
+        val contact = contactStore.contacts.value[uid]
+        if (contact != null && !isLabel(contact.source?.detail)) return true
+        return drawingStore.drawings.value.any { it.id == uid && !isLabel(it.receivedFrom) }
+    }
+
+    /** The later of the event the subscription [key] holds for [uid] and one just [fetched]. */
+    private fun freshest(key: String, uid: String, fetched: String?): String? {
+        val held = _subscriptions.value.firstOrNull { it.key == key }?.items?.get(uid)?.xml
+        return later(held, fetched)
+    }
+
+    private fun later(held: String?, fetched: String?): String? {
+        if (held == null) return fetched
+        if (fetched == null) return held
+        val a = eventTime(held)
+        val b = eventTime(fetched)
+        return if (a != null && b != null && a > b) held else fetched
+    }
+
+    private fun eventTime(xml: String): java.time.Instant? = CoTParser.parse(xml)?.timeIso
+        ?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
 
     private fun putOnMap(xml: String, label: String) {
         ShapeXml.parse(xml, receivedFrom = label)?.let {
@@ -730,14 +836,19 @@ class MissionSubscriptions(
 
     private fun drop(s: Subscription) {
         _subscriptions.update { list -> list.filterNot { it.key == s.key } }
-        s.items.forEach { (uid, item) -> if (!item.own) takeOffMap(uid, except = s.key) }
+        s.items.forEach { (uid, item) -> if (!item.own && !item.keep) takeOffMap(uid, except = s.key) }
         reindex()
         saveSoon()
     }
 
     private fun replace(s: Subscription) {
         _subscriptions.update { list ->
-            if (list.any { it.key == s.key }) list.map { if (it.key == s.key) s else it }
+            if (list.any { it.key == s.key }) list.map { old ->
+                if (old.key != s.key) return@map old
+                s.copy(items = s.items.mapValues { (uid, item) ->
+                    if (item.own) item else item.copy(xml = later(old.items[uid]?.xml, item.xml))
+                })
+            }
             else (list + s).sortedWith(compareBy({ it.serverName.lowercase() }, { it.name.lowercase() }))
         }
         reindex()

@@ -43,13 +43,21 @@ class DrawingStore {
                 list + drawing
             } else {
                 val own = list[i].receivedFrom == null
-                list.toMutableList().apply { this[i] = if (own) drawing.copy(receivedFrom = null) else drawing }
+                list.toMutableList().apply { this[i] = if (own) drawing.copy(receivedFrom = null, serverId = null) else drawing }
             }
         }
     }
 
+    /** Told of every uid [remove] is asked to take off, so nothing brings it back. */
+    private val removeListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+
+    fun addRemoveListener(listener: (String) -> Unit) {
+        removeListeners += listener
+    }
+
     fun remove(id: String) {
         _drawings.update { list -> if (list.any { it.id == id }) list.filterNot { it.id == id } else list }
+        removeListeners.forEach { it(id) }
     }
 
     fun clear() {

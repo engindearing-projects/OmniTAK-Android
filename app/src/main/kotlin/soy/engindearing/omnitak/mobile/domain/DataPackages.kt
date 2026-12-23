@@ -71,6 +71,8 @@ class DataPackages(
         val servers: List<String> = emptyList(),
         val kept: List<KeptFile> = emptyList(),
         val problems: List<String> = emptyList(),
+        /** The uids this package put on the map that weren't there before: what removing it takes off. */
+        val created: List<String> = emptyList(),
     )
 
     @Serializable
@@ -103,6 +105,11 @@ class DataPackages(
     val importing: StateFlow<Int> = _importing.asStateFlow()
 
     private val importer = DataPackageImporter(Sinks())
+
+    init {
+        contactStore.addRemoveListener(::forget)
+        drawingStore.addRemoveListener(::forget)
+    }
 
     /** The package at [uri] (picked here, or opened or shared from another app), imported in the background. */
     fun importUri(uri: Uri) {
@@ -141,7 +148,11 @@ class DataPackages(
         val id = UUID.randomUUID().toString()
         val dir = File(root, id)
         try {
-            val result = lock.withLock { importer.import(zip, displayName, dir, origin) }
+            val (result, created) = lock.withLock {
+                val before = onMap()
+                val result = importer.import(zip, displayName, dir, origin)
+                result to result.mapItems.mapNotNull(::mapItemUid).filterNot { it in before }.distinct()
+            }
             val received = Received(
                 id = id,
                 name = result.manifestName?.takeIf { it.isNotBlank() } ?: displayName.substringBeforeLast('.'),
@@ -156,6 +167,7 @@ class DataPackages(
                 servers = result.servers,
                 kept = result.kept.map { KeptFile(it.name, it.path, it.size) },
                 problems = result.problems,
+                created = created,
             )
             if (received.kept.isEmpty()) dir.deleteRecursively()
             if (result.mapItems.isNotEmpty()) {
@@ -199,7 +211,17 @@ class DataPackages(
     fun delete(id: String) {
         scope.launch(Dispatchers.IO) {
             if (!ContainedPath.isSingleName(id)) return@launch
-            mapItems(id).forEach { xml -> mapItemUid(xml)?.let { uid -> contactStore.remove(uid); drawingStore.remove(uid) } }
+            val received = _packages.value.firstOrNull { it.id == id } ?: return@launch
+            // Only what this package brought, and only while it is still this package's: an item that
+            // was on the map already, or that a teammate or server has since sent, stays.
+            val from = "Data package: ${received.name}"
+            received.created.forEach { uid ->
+                val contact = contactStore.contacts.value[uid]
+                if (contact?.source?.transport == CoTSource.Transport.OTHER && contact.source.detail == from) {
+                    contactStore.remove(uid)
+                }
+                if (drawingStore.drawings.value.any { it.id == uid && it.receivedFrom == from }) drawingStore.remove(uid)
+            }
             mapItemsFile(id).delete()
             File(root, id).deleteRecursively()
             _packages.update { list -> list.filterNot { it.id == id } }
@@ -208,15 +230,99 @@ class DataPackages(
     }
 
     /**
-     * Put the markers and shapes of every package back on the map, oldest package first, so a
-     * newer package's copy of an item wins as it did when it came in. Call once, as the app starts:
-     * received items live in memory only, and nothing else sends these again.
+     * Put the markers and shapes of every package back on the map. Call once, as the app starts:
+     * received items live in memory only, and nothing else sends these again. Newest package first,
+     * and only what isn't on the map yet: a newer copy, from a package or a server, stays.
      */
     suspend fun restoreMapItems() = withContext(Dispatchers.IO) {
         val sinks = Sinks()
-        _packages.value.asReversed().forEach { received ->
-            mapItems(received.id).forEach { xml -> sinks.cot(xml, received.name) }
+        lock.withLock {
+            _packages.value.forEach { received ->
+                mapItems(received.id).forEach { xml ->
+                    if (mapItemUid(xml)?.let { it !in onMap() } == true) sinks.cot(xml, received.name)
+                }
+            }
         }
+    }
+
+    private fun onMap(): Set<String> =
+        contactStore.contacts.value.keys + drawingStore.drawings.value.map { it.id }
+
+    /** [uid] was deleted from the map: a restart mustn't bring it back. */
+    private fun forget(uid: String) {
+        if (_packages.value.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            lock.withLock {
+                _packages.value.forEach { received ->
+                    val items = mapItems(received.id)
+                    val left = items.filterNot { mapItemUid(it) == uid }
+                    if (left.size != items.size) {
+                        runCatching { mapItemsFile(received.id).writeText(json.encodeToString(left)) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** A package another app handed over, waiting for the person to say yes. */
+    data class Pending(
+        val id: String,
+        val name: String,
+        val preview: DataPackageImporter.Preview,
+        val copy: File,
+    )
+
+    private val _pending = MutableStateFlow<List<Pending>>(emptyList())
+    val pending: StateFlow<List<Pending>> = _pending.asStateFlow()
+
+    /**
+     * The package at [uri], opened or shared from another app. Any app can send one, so nothing in it
+     * is applied until the person has seen what it would set up and said yes ([confirm]).
+     */
+    fun offerUri(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            val name = displayName(uri) ?: "package.zip"
+            val copy = File(context.cacheDir, "datapackage-${UUID.randomUUID()}.zip")
+            val preview = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input -> copy.outputStream().use { input.copyTo(it) } }
+                    ?: error("no readable stream for this document")
+                importer.preview(copy)
+            }.getOrElse {
+                copy.delete()
+                report(Report(null, "it couldn't be read (${it.message})", name))
+                return@launch
+            }
+            var taken = false
+            _pending.update { list ->
+                taken = list.size < MAX_PENDING
+                if (taken) list + Pending(UUID.randomUUID().toString(), name, preview, copy) else list
+            }
+            if (!taken) copy.delete()
+        }
+    }
+
+    fun confirm(id: String) {
+        val item = takePending(id) ?: return
+        scope.launch(Dispatchers.IO) {
+            try {
+                import(item.copy, item.name, DataPackageOrigin.Picked)
+            } finally {
+                item.copy.delete()
+            }
+        }
+    }
+
+    fun cancel(id: String) {
+        takePending(id)?.copy?.delete()
+    }
+
+    private fun takePending(id: String): Pending? {
+        var item: Pending? = null
+        _pending.update { list ->
+            item = list.firstOrNull { it.id == id }
+            list.filterNot { it.id == id }
+        }
+        return item
     }
 
     private fun mapItemsFile(id: String) = File(root, "$id.map.json")
@@ -295,9 +401,8 @@ class DataPackages(
         }
 
         override suspend fun connection(plan: ConnectionPackage.Plan): String {
-            plan.certificates.forEach { (name, bytes) -> certVault.importBytes(name, bytes) }
-            plan.caPem?.let { (name, pem) -> certVault.importBytes(name, pem) }
-            return serverManager.addServer(plan.server).name
+            val installed = ConnectionPackage.install(plan, serverManager::serverAt, certVault::importBytes, serverManager::addServer)
+            return if (installed.added) installed.server.name else "${installed.server.name} (already set up, not changed)"
         }
 
         override fun publicAnchors(): List<X509Certificate>? = CaTrust.builtInCas()
@@ -308,5 +413,8 @@ class DataPackages(
 
         /** Under the app's own files; the FileProvider shares from here (res/xml/file_paths.xml). */
         const val DIR = "datapackages"
+
+        /** How many packages from other apps wait for an answer at once. */
+        private const val MAX_PENDING = 3
     }
 }

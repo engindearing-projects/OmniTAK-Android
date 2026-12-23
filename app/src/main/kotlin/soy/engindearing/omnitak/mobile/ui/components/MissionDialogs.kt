@@ -40,6 +40,7 @@ fun MissionDialogs() {
                 is MissionSubscriptions.Note.Removed -> Loc.t("mission.note.removed", note.missionName)
                 is MissionSubscriptions.Note.RoleChanged -> Loc.t("mission.note.role", note.missionName, roleLabel(note.role))
                 is MissionSubscriptions.Note.CatchUpFailed -> Loc.t("mission.note.catchUp", note.missionName, note.reason)
+                is MissionSubscriptions.Note.LeftOffline -> Loc.t("mission.note.leftOffline", note.missionName, note.reason)
             }
             Toast.makeText(context, text, Toast.LENGTH_LONG).show()
         }

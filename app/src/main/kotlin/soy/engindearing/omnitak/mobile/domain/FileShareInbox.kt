@@ -88,7 +88,9 @@ class FileShareInbox(
                     it.request.senderUid == request.senderUid &&
                     (it.state == State.Offered || it.state == State.Downloading)
             }
-            if (pending) list
+            val waiting = list.filter { it.state == State.Offered }
+            val full = waiting.size >= MAX_WAITING || waiting.count { it.request.senderUid == request.senderUid } >= MAX_WAITING_PER_SENDER
+            if (pending || full) list
             else list + Offer(UUID.randomUUID().toString(), request, serverId, serverName, now(), State.Offered)
         }
     }
@@ -184,6 +186,10 @@ class FileShareInbox(
 
     companion object {
         private const val TAG = "FileShareInbox"
+
+        /** Offers waiting for an answer at once, in all and from one sender; more are ignored. */
+        const val MAX_WAITING = 8
+        const val MAX_WAITING_PER_SENDER = 3
 
         /** ATAK's own words for a file received (commoncommo MissionPackageManager). */
         const val TRANSFERRED = "File transferred successfully"

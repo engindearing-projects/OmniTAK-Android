@@ -317,8 +317,12 @@ class MissionSyncManager(
         contentType: String,
         creatorUid: String,
         token: String?,
+        restricted: Boolean,
     ): String = onServer(serverId) { client ->
         val uploaded = client.uploadDataPackage(bytes, filename, creatorUid, contentType)
+        // missionupload is the data package upload, so take the file off the server's public list.
+        // For a mission with a password or invitations that has to work before the file is added.
+        runCatching { client.setTool(uploaded.hash, "private") }.onFailure { if (restricted) throw it }
         client.attachHashToMission(name, uploaded.hash, creatorUid, token)
         uploaded.hash
     }

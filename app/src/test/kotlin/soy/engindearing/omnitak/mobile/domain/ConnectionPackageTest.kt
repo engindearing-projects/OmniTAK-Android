@@ -157,4 +157,26 @@ class ConnectionPackageTest {
         val signer = JcaContentSignerBuilder("SHA256withRSA").build(kp.private)
         return JcaX509CertificateConverter().getCertificate(builder.build(signer))
     }
+
+    private fun installPlan() = ConnectionPackage.Plan(
+        server = soy.engindearing.omnitak.mobile.data.TAKServer(name = "HQ", host = "tak.example", port = 8089, certificateName = "user.p12"),
+        certificates = listOf("user.p12" to ByteArray(1)),
+        caPem = null,
+        caNote = null,
+    )
+
+    @org.junit.Test fun a_package_s_certificate_is_stored_under_its_own_name() {
+        val stored = mutableListOf<String>()
+        val done = ConnectionPackage.install(installPlan(), { null }, { n, _ -> stored.add(n); n }, { it }, unique = { "abc" })
+        org.junit.Assert.assertEquals(listOf("abc-user.p12"), stored)
+        org.junit.Assert.assertEquals("abc-user.p12", done.server.certificateName)
+    }
+
+    @org.junit.Test fun a_server_already_there_gets_no_files_written() {
+        val stored = mutableListOf<String>()
+        val there = installPlan().server.copy(name = "Mine")
+        val done = ConnectionPackage.install(installPlan(), { there }, { n, _ -> stored.add(n); n }, { it })
+        org.junit.Assert.assertTrue(stored.isEmpty())
+        org.junit.Assert.assertFalse(done.added)
+    }
 }

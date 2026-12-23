@@ -295,6 +295,7 @@ internal object LocStrings {
         "mission.note.deleted" to "The mission “%1\$s” was deleted on %2\$s",
         "mission.note.removed" to "You were taken out of the mission “%s”",
         "mission.note.role" to "Your role in “%1\$s” is now %2\$s",
+        "mission.note.leftOffline" to "Left %1\$s on this phone, but the server couldn't be told: %2\$s",
         "mission.note.catchUp" to "“%1\$s” didn't catch up: %2\$s",
 
         // --- Data packages ---
@@ -310,6 +311,10 @@ internal object LocStrings {
         "datapackages.remove.title" to "Remove “%s”?",
         "datapackages.remove.body" to "Its markers and shapes leave the map, and the files kept with it are deleted. Overlays, icon sets, a basemap or a server it set up stay.",
         "datapackages.noApp" to "No app on this phone opens %s",
+        "datapackages.confirm.body" to "Another app sent this package. Importing it can add markers and overlays, delete map items and change the basemap.",
+        "datapackages.confirm.server" to "Adds the server %s",
+        "datapackages.confirm.certificate" to "Adds the certificate %s",
+        "datapackages.confirm.import" to "Import",
         "datapackages.report.title" to "Data package “%s”",
         "datapackages.report.refused" to "It wasn't imported: %s",
         "datapackages.report.nothing" to "Nothing in it could be imported.",
