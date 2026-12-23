@@ -277,4 +277,24 @@ class DataPackageImporterTest {
         assertFalse(DataPackageImporter.isIconset(zip("icons/a.png" to ByteArray(1))))
         assertFalse(DataPackageImporter.isIconset(tmp.newFile().apply { writeText("not a zip") }))
     }
+
+    @Test fun a_received_package_changes_no_basemap_and_deletes_nothing() = runBlocking {
+        for (origin in listOf(DataPackageOrigin.FileShare("ALPHA", "HQ"), DataPackageOrigin.Server("HQ"))) {
+            val sinks = FakeSinks()
+            val r = DataPackageImporter(sinks).import(everything(), "Recon.zip", tmp.newFolder(), origin)
+            assertTrue(sinks.basemaps.isEmpty())
+            assertTrue(sinks.cots.none { "t-x-d-d" in it.first })
+            assertEquals(0, r.deletes)
+            assertTrue(r.kept.any { it.path == "d/delete.cot" })
+            assertTrue(r.kept.any { it.path == "x/mapsource.xml" })
+        }
+    }
+
+    @Test fun a_preview_names_the_server_and_certificates_and_changes_nothing() {
+        val sinks = FakeSinks()
+        val p = DataPackageImporter(sinks).preview(zip("server.pref" to pref.toByteArray(), "certs/user.p12" to ByteArray(4)))
+        assertEquals(listOf("tak.example:8089"), p.servers)
+        assertEquals(listOf("user.p12"), p.certificates)
+        assertTrue(sinks.connections.isEmpty())
+    }
 }

@@ -458,6 +458,9 @@ class ServerManager(
 
     private suspend fun peekActiveId(): String? = store.activeServerId.firstOrNull()
 
+    /** The entry already there for [server]'s endpoint ([TAKServer.matchesEndpoint]), if any. */
+    fun serverAt(server: TAKServer): TAKServer? = _servers.value.firstOrNull { it.matchesEndpoint(server) }
+
     fun addServer(server: TAKServer): TAKServer {
         val existing = _servers.value.firstOrNull { it.matchesEndpoint(server) }
         if (existing != null) return existing

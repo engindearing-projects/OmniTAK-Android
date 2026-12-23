@@ -58,9 +58,13 @@ class ContactStore {
         }
     }
 
+    /** Told of every uid [remove] is asked to take off, so nothing brings it back ([DataPackages]). */
+    var onRemoved: ((String) -> Unit)? = null
+
     /** Remove a contact by UID. */
     fun remove(uid: String) {
         _contacts.update { if (uid in it) it - uid else it }
+        onRemoved?.invoke(uid)
     }
 
     /**

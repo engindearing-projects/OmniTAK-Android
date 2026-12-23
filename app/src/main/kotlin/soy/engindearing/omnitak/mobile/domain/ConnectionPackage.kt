@@ -42,6 +42,34 @@ object ConnectionPackage {
         val caNote: String?,
     )
 
+    /** The server a package's settings ended up as; [added] is false when it was already there. */
+    data class Installed(val server: TAKServer, val added: Boolean)
+
+    /**
+     * Store [plan]'s certificates and add its server. A server already there for the same endpoint is
+     * left as it is, and nothing is written. Each client certificate is stored under a name of its
+     * own, so one package's `user.p12` never replaces another server's. The CA's name already follows
+     * its contents.
+     */
+    fun install(
+        plan: Plan,
+        existing: (TAKServer) -> TAKServer?,
+        store: (name: String, bytes: ByteArray) -> String?,
+        add: (TAKServer) -> TAKServer,
+        unique: () -> String = { java.util.UUID.randomUUID().toString().take(8) },
+    ): Installed {
+        existing(plan.server)?.let { return Installed(it, added = false) }
+        val prefix = unique()
+        val stored = plan.certificates.associate { (name, bytes) ->
+            // The end of a long name is kept, and its ".p12" with it.
+            name.lowercase() to store("$prefix-${name.takeLast(48)}", bytes)
+        }
+        plan.caPem?.let { (name, pem) -> store(name, pem) }
+        val wanted = plan.server.certificateName
+        val server = plan.server.copy(certificateName = wanted?.let { stored[it.lowercase()] ?: it })
+        return Installed(add(server), added = true)
+    }
+
     /** Whether a file in a package may hold server settings: ATAK's preference files end in .pref. */
     fun isPref(name: String): Boolean = name.endsWith(".pref", ignoreCase = true)
 

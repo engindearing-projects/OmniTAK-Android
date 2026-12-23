@@ -173,9 +173,9 @@ class MainActivity : ComponentActivity() {
         // A data package (.zip) opened from Files or another app, or shared to OmniTAK. Not again
         // when the activity is only being recreated with the intent it was started with.
         dataPackageUri(intent)?.let { uri ->
-            if (restored) return
-            (applicationContext as OmniTAKApp).dataPackages.importUri(uri)
-            Toast.makeText(this, "Importing data package…", Toast.LENGTH_SHORT).show()
+            // Nor when it is reopened from Recents, which hands over the same intent again.
+            if (restored || (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+            (applicationContext as OmniTAKApp).dataPackages.offerUri(uri)
             return
         }
         if (intent?.action != Intent.ACTION_VIEW) return

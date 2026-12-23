@@ -48,8 +48,12 @@ class DrawingStore {
         }
     }
 
+    /** Told of every uid [remove] is asked to take off, so nothing brings it back ([DataPackages]). */
+    var onRemoved: ((String) -> Unit)? = null
+
     fun remove(id: String) {
         _drawings.update { list -> if (list.any { it.id == id }) list.filterNot { it.id == id } else list }
+        onRemoved?.invoke(id)
     }
 
     fun clear() {

@@ -83,11 +83,13 @@ class DataPackageBootstrap(
 
         val plan = ConnectionPackage.plan(files, zip.nameWithoutExtension, CaTrust.builtInCas())
             ?: error("server.pref missing in ${zip.name}")
-        plan.certificates.forEach { (displayName, bytes) -> certVault.importBytes(displayName, bytes) }
-        plan.caPem?.let { (name, pem) -> certVault.importBytes(name, pem) }
+        val installed = ConnectionPackage.install(plan, serverManager::serverAt, certVault::importBytes, serverManager::addServer)
+        if (!installed.added) {
+            Log.i(TAG, "${installed.server.name} is already set up; it and its certificates were left as they are")
+            return
+        }
         plan.caNote?.let { Log.i(TAG, "The package's CA was not pinned: $it") }
-        val server = plan.server
-        serverManager.addServer(server)
+        val server = installed.server
         Log.i(TAG, "Added server: ${server.name} → ${server.host}:${server.port} TLS=${server.useTLS} cert=${server.certificateName} ca=${server.caCertificateName}")
     }
 

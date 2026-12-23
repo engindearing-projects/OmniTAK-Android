@@ -1,5 +1,6 @@
 package soy.engindearing.omnitak.mobile.domain
 
+import soy.engindearing.omnitak.mobile.data.readAtMost
 import android.content.Context
 import android.util.Log
 import soy.engindearing.omnitak.mobile.data.symbology.IconPackRegistry
@@ -65,13 +66,16 @@ class IconPackImporter(private val context: Context) {
         var iconsetXml: String? = null
         val imageBytes = mutableMapOf<String, ByteArray>()
 
+        var left = MAX_UNPACKED_BYTES
         runCatching {
             ZipInputStream(stream.buffered()).use { zin ->
                 while (true) {
                     val entry = zin.nextEntry ?: break
                     if (entry.isDirectory) { zin.closeEntry(); continue }
                     val name = entry.name.trimStart('/')
-                    val bytes = zin.readBytes()
+                    val bytes = zin.readAtMost(minOf(MAX_ENTRY_BYTES, left))
+                        ?: error("$name is too big")
+                    left -= bytes.size
                     zin.closeEntry()
                     when {
                         name.equals("iconset.xml", ignoreCase = true) ||
@@ -167,6 +171,10 @@ class IconPackImporter(private val context: Context) {
     }
 
     companion object {
+        /** An icon or its manifest is small; more than this in one entry, or in all, is not a real set. */
+        private const val MAX_ENTRY_BYTES = 8L * 1024 * 1024
+        private const val MAX_UNPACKED_BYTES = 128L * 1024 * 1024
+
         private const val TAG = "IconPackImporter"
         private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
     }
