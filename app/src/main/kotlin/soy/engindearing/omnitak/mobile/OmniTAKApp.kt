@@ -112,6 +112,17 @@ class OmniTAKApp : Application() {
             userPrefsStore.prefs.collect { cachedPrefs.value = it }
         }
 
+        // Put back the markers and shapes data packages brought in: they are kept in memory
+        // only, like everything received, and no server sends them again.
+        appScope.launch { dataPackages.restoreMapItems() }
+
+        // Data Sync: put the subscribed missions' markers and shapes back on the map, then catch each
+        // mission up as its server connects.
+        appScope.launch {
+            missionSubscriptions.restore()
+            missionSubscriptions.followConnections(serverManager.connectedServerIds)
+        }
+
         // #119 — Restore locally-dropped markers from the previous session,
         // then keep the persisted blob in sync with any future changes.
         // The collect loop re-persists only the "local-*" subset so that
@@ -854,6 +865,13 @@ class OmniTAKApp : Application() {
             // gateway can push the server picture down to the LoRa mesh. The
             // event is already tagged TAK_SERVER by the inbound path above.
             inboundRelay = { event -> relayInbound(event) },
+            // Shapes teammates draw in ATAK / WebTAK / OmniTAK are drawn from the drawing store.
+            drawingStore = drawingStore,
+            // Files teammates send through a server wait in the inbox to be accepted or declined.
+            fileShareSink = { request, server -> fileShares.receive(request, server.id, server.name) },
+            fileShareAckSink = { ack, _ -> fileShares.answered(ack) },
+            // Data Sync: mission notices, and the items of the missions this phone follows.
+            missionHook = { missionSubscriptions },
         )
     }
 
@@ -899,6 +917,70 @@ class OmniTAKApp : Application() {
         soy.engindearing.omnitak.mobile.domain.MissionSyncManager(
             serverManager = serverManager,
             certVault = certVault,
+        )
+    }
+
+    /** Data Sync: the missions this phone is subscribed to, followed through the server's notices
+     *  and caught up when a server connects again. Kept across restarts. */
+    val missionSubscriptions: soy.engindearing.omnitak.mobile.domain.MissionSubscriptions by lazy {
+        soy.engindearing.omnitak.mobile.domain.MissionSubscriptions(
+            scope = appScope,
+            api = missionSyncManager,
+            storage = soy.engindearing.omnitak.mobile.domain.MissionSubscriptions.FileStorage(
+                java.io.File(filesDir, soy.engindearing.omnitak.mobile.domain.MissionSubscriptions.FILE),
+            ),
+            contactStore = contactStore,
+            drawingStore = drawingStore,
+            selfUid = { userPrefsStore.ensureSelfUid() },
+            send = { xml, serverId -> serverManager.sendCoT(xml, serverId) },
+            listChanged = { serverId -> missionSyncManager.refresh(serverId) },
+        )
+    }
+
+    /** Data packages taken in (picked, shared from another app, sent by a teammate, or
+     *  downloaded from a server), imported and listed with the files they kept. */
+    val dataPackages: soy.engindearing.omnitak.mobile.domain.DataPackages by lazy {
+        soy.engindearing.omnitak.mobile.domain.DataPackages(
+            context = this,
+            contactStore = contactStore,
+            drawingStore = drawingStore,
+            kmlStore = kmlOverlayStore,
+            tileStore = mbtilesOverlayStore,
+            rasterStore = rasterOverlayStore,
+            userPrefsStore = userPrefsStore,
+            certVault = certVault,
+            serverManager = serverManager,
+            scope = appScope,
+        )
+    }
+
+    /** Files teammates offer through a TAK server (b-f-t-r), fetched by hash from that server
+     *  once accepted, imported as data packages, and answered in ATAK's form. */
+    val fileShares: soy.engindearing.omnitak.mobile.domain.FileShareInbox by lazy {
+        soy.engindearing.omnitak.mobile.domain.FileShareInbox(
+            scope = appScope,
+            fetch = { serverId, sha256, size, dest -> missionSyncManager.fetchByHash(serverId, sha256, size, dest) },
+            importPackage = { file, offer ->
+                val origin = soy.engindearing.omnitak.mobile.domain.DataPackageOrigin.FileShare(
+                    offer.request.senderCallsign,
+                    offer.serverName,
+                )
+                val name = offer.request.filename.ifBlank { offer.request.name }
+                // The offer's own dialog says how it went, so the package is not reported twice.
+                when (val outcome = dataPackages.import(file, name, origin, report = false)) {
+                    is soy.engindearing.omnitak.mobile.domain.DataPackages.Outcome.Imported ->
+                        soy.engindearing.omnitak.mobile.domain.FileShareInbox.ImportOutcome.Imported(outcome.received.id)
+                    is soy.engindearing.omnitak.mobile.domain.DataPackages.Outcome.Refused ->
+                        soy.engindearing.omnitak.mobile.domain.FileShareInbox.ImportOutcome.Failed(
+                            "It was downloaded but not imported: ${outcome.reason}",
+                        )
+                }
+            },
+            send = { xml, serverId -> serverManager.sendCoT(xml, serverId) },
+            selfUid = { userPrefsStore.ensureSelfUid() },
+            position = { locationProvider.effectiveFix()?.let { Triple(it.lat, it.lon, it.altitudeM) } },
+            callsignFor = { uid -> contactStore.contacts.value[uid]?.callsign },
+            workDir = { cacheDir },
         )
     }
 

@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.maplibre.android.geometry.LatLng
 import soy.engindearing.omnitak.mobile.data.CoTAffiliation
+import soy.engindearing.omnitak.mobile.i18n.Loc
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalAccent
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalBackground
 import soy.engindearing.omnitak.mobile.ui.theme.TacticalSurface
@@ -123,6 +124,12 @@ fun MarkerEditSheet(
      *  supplies this only when (a) the marker is an existing contact
      *  (editing=true), and (b) a UAS is currently connected. */
     onPursueWithUas: (() -> Unit)? = null,
+    /** Data Sync: the subscribed missions this marker is in, shown under the form. */
+    missionNames: List<String> = emptyList(),
+    /** Data Sync: when non-null, "Add to mission…" (this phone's own marker, and a mission it may add to). */
+    onAddToMission: (() -> Unit)? = null,
+    /** Data Sync: when non-null, "Remove from mission…" (the marker is in a mission this phone may change). */
+    onRemoveFromMission: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     if (!visible) return
@@ -314,6 +321,31 @@ fun MarkerEditSheet(
                     colors = tacticalFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+
+            // Data Sync: which missions hold this marker, and adding it to one or taking it out.
+            if (missionNames.isNotEmpty() || onAddToMission != null || onRemoveFromMission != null) {
+                Spacer(Modifier.height(12.dp))
+                if (missionNames.isNotEmpty()) {
+                    Text(
+                        Loc.t("mission.in", missionNames.joinToString(", ")),
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    onAddToMission?.let { add ->
+                        TextButton(onClick = add) { Text(Loc.t("mission.add"), color = TacticalAccent) }
+                    }
+                    onRemoveFromMission?.let { remove ->
+                        TextButton(
+                            onClick = remove,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = soy.engindearing.omnitak.mobile.ui.theme.HostileRed,
+                            ),
+                        ) { Text(Loc.t("mission.removeFrom")) }
+                    }
+                }
             }
 
             Spacer(Modifier.height(24.dp))

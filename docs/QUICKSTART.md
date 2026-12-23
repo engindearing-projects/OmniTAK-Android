@@ -68,10 +68,12 @@ Back out of Settings. You are ready to connect.
 
 1. Save the `.zip` file your administrator sent you to your phone's **Downloads** folder. (Tap the email attachment, choose "Save," pick Downloads.)
 2. Open OmniTAK. Tap the **Servers** tab in the bottom navigation bar.
-3. Tap **Import data package** and pick the `.zip` file.
+3. Tap **Import data package** and pick the `.zip` file. (You can also open the `.zip` from your Files app, or share it to OmniTAK from another app.)
 4. The app will read the file, configure the server, and connect within a few seconds. You will see a green dot in the top-left of the screen and the server name (something like "TAK Bronx") next to it.
 
 That is the entire setup. You are connected.
+
+OmniTAK takes the server's address, your client certificate and the server's own certificate authority from the package. A server address in a package is only taken from one you opened yourself, never from a package a teammate sent you.
 
 ### If your administrator gave you an address + login
 
@@ -157,7 +159,35 @@ A marker is a labeled point on the map that the whole team can see, useful for "
    - **Unknown** (purple): track requiring identification.
 4. Optionally type a label, then tap Save.
 
-The marker appears for everyone on the channel within a few seconds. Anyone on the team can long-press it to edit or delete it.
+The marker appears for everyone on the channel within a few seconds. Anyone on the team can long-press it to edit it. Deleting it takes it off everyone's map when you dropped it, and off only your own map when a teammate did.
+
+---
+
+## Common task: data packages
+
+A data package is a `.zip` file of map items: markers, shapes, KML/KMZ, MBTiles and GeoPackage maps, GeoTIFF and GeoPDF images, icon sets, a map source for the basemap, and sometimes a server's settings. ATAK and TAK Server make them.
+
+- **Import one.** Servers tab, **Import data package**, or open or share the `.zip` from your Files app or another app. Markers and shapes go on the map (yours only: they are not sent to the team), maps and images go to your map overlays, icon sets to your icon sets, and a map source becomes your Custom basemap when its tiles are https. Whatever OmniTAK can't use (a PDF of orders, a spreadsheet) is kept under **Servers > Data packages**, where you can open it in another app or share it.
+- **Receive one.** When a teammate sends you a file through your server, OmniTAK says who sent what and how big it is. **Accept** downloads it from your server, checks it is the exact file that was offered, and imports it; **Decline** doesn't. Either way the sender's app is told.
+- **Download one from your server.** Open **Mission sync** from the tools menu: the data packages on your server are listed, each with a **Download** button.
+- **Send one.** Lasso the markers you want to send (Tools, Lasso Select), tap the selection, choose **Send as Data Package…** and pick who gets it. OmniTAK uploads the package to your server and offers it to each of them; you see a note as each one takes it.
+
+To remove a package, open **Servers > Data packages** and tap **Remove**: its markers and shapes leave the map and its kept files are deleted. Maps and icon sets it brought in are removed from their own screens.
+
+---
+
+## Common task: missions (Data Sync)
+
+A mission is a shared set of markers, shapes and files on your TAK server, the way ATAK's Data Sync keeps them. Everyone subscribed to a mission sees what's in it, and anyone allowed to can add to it.
+
+- **Open one.** Open **Mission sync** from the tools menu and tap a mission. You see what it's for, who made it, your role in it, its markers and shapes and its files. A mission with a password asks for it once.
+- **Subscribe.** Tap **Subscribe**: the mission's markers and shapes go on your map, marked as the mission's, and stay up to date as teammates change them. OmniTAK keeps your subscriptions when it restarts and catches up with what changed while you were away. **Unsubscribe** takes them off your map.
+- **Get its files.** Each file has a **Download** button; a data package is imported as above, and any other file is kept under **Servers > Data packages**.
+- **Add to it.** Tap a marker you dropped (or a shape you drew), choose **Add to mission…** and pick the mission. On the mission's own screen, **Add file** uploads a file to it. **Remove** (or **Remove from mission…** on the marker) takes something out of the mission; your own marker stays on your map.
+- **Your role.** Owners and subscribers can add and remove; a read-only subscriber only sees the mission, so OmniTAK hides the buttons that change it.
+- **Invitations.** When a teammate invites you to a mission, OmniTAK asks: **Accept** subscribes you, **Decline** tells the server no.
+
+If a mission is deleted, or you are taken out of it, its markers and shapes leave your map and OmniTAK tells you once.
 
 ---
 
