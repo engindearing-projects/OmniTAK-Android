@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
@@ -145,10 +146,22 @@ object MBTilesServer {
     fun tileUrlTemplate(id: String): String? =
         if (port != 0) "http://127.0.0.1:$port/$id/{z}/{x}/{y}" else null
 
+    /** The address the server listens on, null until it has started. */
+    internal val boundAddress: InetAddress? get() = serverSocket?.inetAddress
+
+    /**
+     * The tiles are for this app's own map, which asks for them at
+     * [tileUrlTemplate]'s 127.0.0.1, so the server listens there and nowhere
+     * else. A plain `ServerSocket(0)` listened on every interface: anyone on
+     * the same network could connect to it. The address is named as IPv4 on
+     * purpose: Android's `InetAddress.getLoopbackAddress()` is ::1, which
+     * the 127.0.0.1 URL never reaches.
+     */
     @Synchronized
     private fun start() {
         if (started) return
-        val ss = runCatching { ServerSocket(0) }.getOrNull() ?: return
+        val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val ss = runCatching { ServerSocket(0, 50, loopback) }.getOrNull() ?: return
         serverSocket = ss
         port = ss.localPort
         started = true
