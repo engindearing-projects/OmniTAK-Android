@@ -66,8 +66,12 @@ fun DrawingEditSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState()
-    var name by remember(drawing.id) { mutableStateOf(drawing.name) }
-    var colorHex by remember(drawing.id) { mutableStateOf(drawing.colorHex) }
+    // Only what was changed here is held: the rest follows the drawing, so saving doesn't put back
+    // what a teammate has changed since the sheet opened.
+    var typedName by remember(drawing.id) { mutableStateOf<String?>(null) }
+    var pickedColor by remember(drawing.id) { mutableStateOf<String?>(null) }
+    val name = typedName ?: drawing.name
+    val colorHex = pickedColor ?: drawing.colorHex
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -111,7 +115,7 @@ fun DrawingEditSheet(
             // -------- Name --------
             if (editable) TextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = { typedName = it },
                 label = { Text("Label (optional)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -136,7 +140,7 @@ fun DrawingEditSheet(
                                 color = if (selected) Color.White else Color.White.copy(alpha = 0.4f),
                                 shape = CircleShape,
                             )
-                            .clickable { colorHex = hex },
+                            .clickable { pickedColor = hex },
                     )
                 }
             }

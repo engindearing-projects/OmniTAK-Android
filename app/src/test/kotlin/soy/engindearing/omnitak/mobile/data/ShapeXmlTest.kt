@@ -395,4 +395,33 @@ class ShapeXmlTest {
         assertEquals("id\"<&", back.id)
         assertEquals("A & B <\"x\">", back.name)
     }
+
+    @Test fun an_ellipse_with_a_bearing_that_is_not_a_number_is_not_drawn_from_it() {
+        for (angle in listOf("NaN", "Infinity", "-Infinity")) {
+            val xml = event(
+                "bad", "u-d-c-e", 38.0, -77.0,
+                """<shape><ellipse major="200" minor="100" angle="$angle"/></shape>""",
+            )
+            assertNull(angle, ShapeXml.parse(xml, receivedFrom = "HQ"))
+        }
+    }
+
+    @Test fun an_edited_teammate_s_shape_keeps_what_isn_t_edited_here() {
+        val xml = event(
+            "theirs", "u-d-f", 38.0005, -77.0005,
+            """<link point="38.0000000,-77.0000000,12.5"/><link point="38.0010000,-77.0010000"/>""" +
+                """<strokeColor value="-65536"/><contact callsign="Old"/><remarks>Gate &lt;locked&gt;</remarks>""" +
+                """<link relation="p-p" uid="ANDROID-abc" type="a-f-G"/><__shapeExtras cpvis="true"/>""" +
+                """<marti><dest callsign="ME"/></marti>""",
+        )
+        val out = ShapeXml.build(ShapeXml.parse(xml, receivedFrom = "HQ")!!.copy(name = "New"))!!
+        assertTrue(out, out.contains("<remarks>Gate &lt;locked&gt;</remarks>"))
+        assertTrue(out, out.contains("""<link point="38.0000000,-77.0000000,12.5"/>"""))
+        assertTrue(out, out.contains("""uid="ANDROID-abc""""))
+        assertTrue(out, out.contains("__shapeExtras"))
+        assertTrue(out, out.contains("""callsign="New""""))
+        assertFalse(out, out.contains("Old"))
+        assertFalse(out, out.contains("marti"))
+        assertNotNull(ShapeXml.parse(out, receivedFrom = "HQ"))
+    }
 }

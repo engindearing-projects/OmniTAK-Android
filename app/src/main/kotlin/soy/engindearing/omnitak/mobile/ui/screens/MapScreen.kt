@@ -321,6 +321,7 @@ fun MapScreen(
     // movingDrawingId, when set, flips the map into drag-to-reposition mode.
     var selectedDrawingId by remember { mutableStateOf<String?>(null) }
     var movingDrawingId by remember { mutableStateOf<String?>(null) }
+    var movingDragged by remember { mutableStateOf(false) }
     // GAP-110 — gridEnabled, drawingsVisible, aircraftVisible, contactsVisible,
     // callsignCardVisible, followMeActive are now read from userPrefs (above)
     // so they survive relaunch.
@@ -429,12 +430,20 @@ fun MapScreen(
         scope.launch { snackbar.showSnackbar(msg, withDismissAction = true) }
     }
 
+    // A teammate can delete the shape being moved; the move ends with it.
+    LaunchedEffect(drawings, movingDrawingId) {
+        if (movingDrawingId != null && drawings.none { it.id == movingDrawingId }) {
+            movingDrawingId = null
+            movingDragged = false
+        }
+    }
+
     // A drawing goes to the team as the CoT shape ATAK and WebTAK draw (ShapeXml): when it is drawn and
     // again whenever it changes, under its own uid. Best-effort, like a marker: with no server up it stays
     // on this map. A shape drawn only as an outline here (an ellipse, a route) is never sent.
     fun sendDrawing(drawing: Drawing) {
         val xml = ShapeXml.build(drawing) ?: return
-        scope.launch { runCatching { app.serverManager.sendCoT(xml) } }
+        scope.launch { runCatching { app.serverManager.sendCoT(xml, serverId = drawing.serverId) } }
     }
 
     // ATAK's delete for a drawing made on this phone; a teammate's drawing only leaves this map.
@@ -1456,12 +1465,19 @@ fun MapScreen(
         // (returns immediately) when no drawing is being moved.
         soy.engindearing.omnitak.mobile.ui.components.DrawingMoveOverlay(
             drawing = movingDrawingId?.let { id -> drawings.firstOrNull { it.id == id } },
+            current = { movingDrawingId?.let { id -> app.drawingStore.drawings.value.firstOrNull { it.id == id } } },
             mapboxMap = mapboxMap,
-            onMoved = { moved -> app.drawingStore.update(moved) },
+            onMoved = { moved ->
+                movingDragged = true
+                app.drawingStore.update(moved)
+            },
             onDone = {
                 // Sent once, where it was let go, not on every step of the drag.
-                movingDrawingId?.let { id -> app.drawingStore.drawings.value.firstOrNull { it.id == id } }
-                    ?.let { sendDrawing(it) }
+                if (movingDragged) {
+                    movingDrawingId?.let { id -> app.drawingStore.drawings.value.firstOrNull { it.id == id } }
+                        ?.let { sendDrawing(it) }
+                }
+                movingDragged = false
                 movingDrawingId = null
             },
         )
@@ -2137,6 +2153,8 @@ fun MapScreen(
                         // #180 — operator-created marker; tag the transport as
                         // local so the detail sheet doesn't mislabel its origin.
                         source = soy.engindearing.omnitak.mobile.data.CoTSource.LOCAL,
+                        // Editing a teammate's marker doesn't make it this phone's.
+                        ownedHere = editingMarker?.ownedHere ?: true,
                     )
                     app.contactStore.ingest(event)
                     val verb = if (editingMarker != null) Loc.t("marker.verb.updated")
@@ -2286,6 +2304,7 @@ fun MapScreen(
                             callsign = "Marker ${contacts.size + 1}",
                             remarks = "",
                             source = soy.engindearing.omnitak.mobile.data.CoTSource.LOCAL,
+                            ownedHere = true,
                         )
                         app.contactStore.ingest(event)
                         // Same broadcast contract as MarkerEditSheet —
@@ -2332,6 +2351,7 @@ fun MapScreen(
                             remarks = picked.remarks,
                             iconsetPath = picked.icon.iconsetPath,
                             source = soy.engindearing.omnitak.mobile.data.CoTSource.LOCAL,
+                            ownedHere = true,
                         )
                     )
                     // Broadcast to every enabled server so peers with the
@@ -2394,6 +2414,7 @@ fun MapScreen(
                     if (before != null && before != updated) sendDrawing(updated)
                 },
                 onMove = {
+                    movingDragged = false
                     movingDrawingId = selectedDrawing.id
                     toast("Drag the ${selectedDrawing.kind.name.lowercase()} to move it")
                 },
@@ -2614,6 +2635,7 @@ fun MapScreen(
                         callsign = result.type.name,
                         remarks = result.reportText,
                         source = soy.engindearing.omnitak.mobile.data.CoTSource.LOCAL,
+                        ownedHere = true,
                     )
                     app.contactStore.ingest(event)
                     reportsSheetOpen = false

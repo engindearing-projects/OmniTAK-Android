@@ -112,6 +112,11 @@ data class CoTEvent(
      * uses it to tell a teammate's own position reports from markers anyone placed.
      */
     val how: String? = null,
+    /**
+     * True for a marker or report made on this phone. A `local-` uid doesn't say that: every OmniTAK
+     * phone names its dropped markers so. Stays set when the server echoes the event back.
+     */
+    val ownedHere: Boolean = false,
 ) {
     val affiliation: CoTAffiliation
         get() {

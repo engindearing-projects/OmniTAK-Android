@@ -52,6 +52,7 @@ class ContactStore {
             val stamped = event.copy(
                 receivedAtMs = if (event.receivedAtMs != 0L) event.receivedAtMs else nowMs,
                 source = event.source ?: current[event.uid]?.source,
+                ownedHere = event.ownedHere || current[event.uid]?.ownedHere == true,
             )
             current + (event.uid to stamped)
         }
@@ -109,12 +110,10 @@ class ContactStore {
         }
 
         /**
-         * Whether [event] is a marker this phone put on the team's map: dropped here (a `local-` uid) or
-         * last saved and sent from this phone (source [CoTSource.Transport.LOCAL]). Deleting one tells the
-         * team, in ATAK's form; a teammate's marker deleted here only leaves this map, as ATAK sends
-         * deletes only for the markers it broadcasts itself.
+         * Whether [event] is a marker or report made on this phone ([CoTEvent.ownedHere]). Deleting one
+         * tells the team, in ATAK's form; a teammate's marker deleted here only leaves this map, even one
+         * edited here, as ATAK sends deletes only for the markers it broadcasts itself.
          */
-        fun sentFromHere(event: CoTEvent): Boolean =
-            event.uid.startsWith("local-") || event.source?.transport == CoTSource.Transport.LOCAL
+        fun sentFromHere(event: CoTEvent): Boolean = event.ownedHere
     }
 }
