@@ -157,7 +157,7 @@ A marker is a labeled point on the map that the whole team can see, useful for "
    - **Unknown** (purple): track requiring identification.
 4. Optionally type a label, then tap Save.
 
-The marker appears for everyone on the channel within a few seconds. Anyone on the team can long-press it to edit or delete it.
+The marker appears for everyone on the channel within a few seconds. Anyone on the team can long-press it to edit it. Deleting it takes it off everyone's map when you dropped it, and off only your own map when a teammate did.
 
 ---
 

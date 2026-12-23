@@ -13,9 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,15 +43,17 @@ import soy.engindearing.omnitak.mobile.ui.theme.TacticalBackground
 @Composable
 fun DrawingMoveOverlay(
     drawing: Drawing?,
+    /** The drawing as it is now, which a teammate may have changed since the last frame. */
+    current: () -> Drawing?,
     mapboxMap: MapLibreMap?,
     onMoved: (Drawing) -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (drawing == null) return
-    // Working copy mutated as the operator drags; committed to the store via
-    // [onMoved] on every drag delta so the rendered drawing follows the finger.
-    var working by remember(drawing.id) { mutableStateOf(drawing) }
+    // Each drag step moves the drawing as it is then, and [onMoved] commits it, so the rendered drawing
+    // follows the finger and a teammate's change during the move isn't undone.
+    val latest by rememberUpdatedState(current)
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
@@ -64,11 +64,8 @@ fun DrawingMoveOverlay(
                         onDrag = { change, dragAmount ->
                             change.consume()
                             val map = mapboxMap ?: return@detectDragGestures
-                            val moved = translateByScreenDelta(map, working, dragAmount)
-                            if (moved != null) {
-                                working = moved
-                                onMoved(moved)
-                            }
+                            val now = latest() ?: return@detectDragGestures
+                            translateByScreenDelta(map, now, dragAmount)?.let(onMoved)
                         },
                     )
                 },
