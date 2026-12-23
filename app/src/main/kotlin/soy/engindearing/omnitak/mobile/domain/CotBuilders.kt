@@ -35,20 +35,25 @@ object CotBuilders {
     /**
      * `t-x-d-d` "Tasking Delete Data" — the canonical TAK delete
      * primitive. Sent to the server, it propagates to other EUDs which
-     * remove the target marker from their map. The deleter's own UID
-     * goes in the event's `uid` field; the target UID lives on the
-     * `<link>` element with `relation="p-p"`.
+     * remove the target marker or shape from their map. In the form ATAK
+     * sends when it deletes a marker it broadcasts: the target's UID and CoT
+     * type on the `<link relation="p-p">`, and `<__forcedelete/>`. ATAK skips
+     * a delete whose link has no type (its CotDeleteImporter). The event goes
+     * under the target's own UID, as ATAK sends it, never the deleter's: a
+     * client or server that keeps the latest event per UID would otherwise
+     * put the delete in place of the deleter's own position.
      */
-    fun buildDeleteEvent(targetUid: String, senderUid: String): String {
+    fun buildDeleteEvent(targetUid: String, targetType: String): String {
         val now = nowIso()
         val detail = buildString {
             append("<detail>")
-            append("<link uid=\"").append(CotXml.escape(targetUid)).append("\" relation=\"p-p\"/>")
+            append("<link uid=\"").append(CotXml.escape(targetUid)).append("\" relation=\"p-p\"")
+            append(" type=\"").append(CotXml.escape(targetType)).append("\"/>")
             append("<__forcedelete/>")
             append("</detail>")
         }
         return CotXml.buildEvent(
-            uid = senderUid,
+            uid = targetUid,
             type = "t-x-d-d",
             how = "h-g-i-g-o",
             lat = 0.0, lon = 0.0, hae = 0.0,

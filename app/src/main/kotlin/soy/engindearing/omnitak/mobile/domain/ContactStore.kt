@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import soy.engindearing.omnitak.mobile.data.CoTEvent
+import soy.engindearing.omnitak.mobile.data.CoTSource
 
 /**
  * Application-scoped roster of last-known CoT contacts keyed by UID.
@@ -51,14 +52,19 @@ class ContactStore {
             val stamped = event.copy(
                 receivedAtMs = if (event.receivedAtMs != 0L) event.receivedAtMs else nowMs,
                 source = event.source ?: current[event.uid]?.source,
+                ownedHere = event.ownedHere || current[event.uid]?.ownedHere == true,
             )
             current + (event.uid to stamped)
         }
     }
 
+    /** Told of every uid [remove] is asked to take off, so nothing brings it back ([DataPackages]). */
+    var onRemoved: ((String) -> Unit)? = null
+
     /** Remove a contact by UID. */
     fun remove(uid: String) {
         _contacts.update { if (uid in it) it - uid else it }
+        onRemoved?.invoke(uid)
     }
 
     /**
@@ -106,5 +112,12 @@ class ContactStore {
             if (event.type.startsWith("b-m-p")) return false
             return true
         }
+
+        /**
+         * Whether [event] is a marker or report made on this phone ([CoTEvent.ownedHere]). Deleting one
+         * tells the team, in ATAK's form; a teammate's marker deleted here only leaves this map, even one
+         * edited here, as ATAK sends deletes only for the markers it broadcasts itself.
+         */
+        fun sentFromHere(event: CoTEvent): Boolean = event.ownedHere
     }
 }

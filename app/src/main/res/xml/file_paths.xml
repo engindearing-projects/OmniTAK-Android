@@ -16,4 +16,9 @@
     <cache-path
         name="cache_exports"
         path="exports/" />
+    <!-- Files a data package brought that OmniTAK keeps rather than imports
+         (DataPackages.DIR), opened or shared from the Data packages list. -->
+    <files-path
+        name="datapackages"
+        path="datapackages/" />
 </paths>

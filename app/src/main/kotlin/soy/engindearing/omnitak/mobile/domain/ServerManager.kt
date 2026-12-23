@@ -15,8 +15,10 @@ import soy.engindearing.omnitak.mobile.data.ChatXml
 import soy.engindearing.omnitak.mobile.data.CoTEvent
 import soy.engindearing.omnitak.mobile.data.CoTParser
 import soy.engindearing.omnitak.mobile.data.ConnectionProtocol
+import soy.engindearing.omnitak.mobile.data.FileShareXml
 import soy.engindearing.omnitak.mobile.data.LocationProvider
 import soy.engindearing.omnitak.mobile.data.ServerStoreApi
+import soy.engindearing.omnitak.mobile.data.ShapeXml
 import soy.engindearing.omnitak.mobile.data.TAKConnection
 import soy.engindearing.omnitak.mobile.data.TAKServer
 import soy.engindearing.omnitak.mobile.data.UserPrefsStore
@@ -59,6 +61,13 @@ class ServerManager(
     // gateway is wired (the default). The relay itself enforces enabled / both-
     // transports-connected / throttle, so this fires unconditionally.
     private val inboundRelay: ((CoTEvent) -> Unit)? = null,
+    // Shapes teammates draw (u-d-*, b-m-r) are drawn whole from here, not pinned at their anchor point
+    // as contacts. Null (unit tests) leaves them in the contact store as before.
+    private val drawingStore: DrawingStore? = null,
+    // A file a teammate offers through this server (b-f-t-r) goes here, to be accepted or declined.
+    private val fileShareSink: ((FileShareXml.Request, TAKServer) -> Unit)? = null,
+    // The answer (b-f-t-a) to a file this phone offered someone goes here.
+    private val fileShareAckSink: ((FileShareXml.Ack, TAKServer) -> Unit)? = null,
     // Injected scope lets unit tests substitute a TestScope/StandardTestDispatcher
     // so coroutines run under test-scheduler control (advanceUntilIdle / runCurrent).
     // Production callers omit this and get the default app-wide scope.
@@ -144,6 +153,58 @@ class ServerManager(
     init { scope.launch { hydrate() } }
 
     /**
+     * One frame from [server]'s socket, put where it belongs. A frame is a chat event, a delete, a shape or a
+     * contact/marker event, depending on the CoT type. Parsing chat first is cheap (string probe) and avoids
+     * double-ingesting as a contact. Tag the source server so chat attribution + per-server DM scoping work
+     * (multi-server parity with iOS).
+     */
+    internal fun ingestFrame(xml: String, server: TAKServer) {
+        val chat = ChatXml.parse(xml, serverId = server.id)
+        if (chat != null) {
+            chatStoreProvider?.invoke()?.ingest(chat)
+            return
+        }
+        // A file share offers a file to fetch from this server (b-f-t-r), or answers an offer
+        // (b-f-t-a). Neither is a map item: the offer's point is only where its sender stood.
+        if (FileShareXml.isFileShareEvent(xml)) {
+            FileShareXml.parseRequest(xml)?.let { fileShareSink?.invoke(it, server) }
+            FileShareXml.parseAck(xml)?.let { fileShareAckSink?.invoke(it, server) }
+            return
+        }
+        // A delete (t-x-d-d) takes what it names off the map: a contact, a marker or a shape. It is not
+        // a contact itself (its own point is 0,0).
+        val deleted = CoTParser.deleteTarget(xml)
+        if (deleted != null) {
+            contactStore?.remove(deleted)
+            drawingStore?.remove(deleted)
+        }
+        // A shape is drawn whole, and redrawn when it comes again under its uid, rather than pinned at
+        // its anchor point as a contact.
+        val shape = if (deleted == null && drawingStore != null) ShapeXml.parse(xml, receivedFrom = server.name)?.copy(serverId = server.id) else null
+        if (shape != null) drawingStore?.receive(shape)
+        CoTParser.parse(xml)?.let { parsed ->
+            // #180 — tag the transport at the ingest point so the
+            // marker detail sheet can show "TAK: <server>". Source
+            // is for display/debug only; it never rides the wire.
+            val event = parsed.copy(
+                source = soy.engindearing.omnitak.mobile.data.CoTSource
+                    .takServer(server.name),
+            )
+            // Core store first (per the plugin RFC: handlers run
+            // AFTER the core ContactStore ingests), then fan the
+            // event out to any plugin-registered CoT handlers. The
+            // return value is advisory in v1 — ingest already
+            // happened, so "consumed" does not un-ingest.
+            if (deleted == null && shape == null) contactStore?.ingest(event)
+            pluginCoTDispatch?.invoke(event)
+            // #179 — offer the server-origin CoT to the mesh↔server
+            // relay. It no-ops unless the gateway is on and both
+            // transports are up, and hard-throttles server→mesh.
+            inboundRelay?.invoke(event)
+        }
+    }
+
+    /**
      * Open a connection to [server] alongside any others. Idempotent — a
      * second call for an already-connected server is a no-op (matches iOS
      * where every enabled server is connected at once, not one-at-a-time).
@@ -196,36 +257,7 @@ class ServerManager(
         receivedJobs[server.id] = scope.launch {
             conn.received.collect { xml ->
                 _messagesReceived.update { it + 1 }
-                // A frame is either a chat event or a contact/marker event,
-                // depending on the CoT type. Parsing chat first is cheap
-                // (string probe) and avoids double-ingesting as a contact.
-                // Tag the source server so chat attribution + per-server DM
-                // scoping work (multi-server parity with iOS).
-                val chat = ChatXml.parse(xml, serverId = server.id)
-                if (chat != null) {
-                    chatStoreProvider?.invoke()?.ingest(chat)
-                } else {
-                    CoTParser.parse(xml)?.let { parsed ->
-                        // #180 — tag the transport at the ingest point so the
-                        // marker detail sheet can show "TAK: <server>". Source
-                        // is for display/debug only; it never rides the wire.
-                        val event = parsed.copy(
-                            source = soy.engindearing.omnitak.mobile.data.CoTSource
-                                .takServer(server.name),
-                        )
-                        // Core store first (per the plugin RFC: handlers run
-                        // AFTER the core ContactStore ingests), then fan the
-                        // event out to any plugin-registered CoT handlers. The
-                        // return value is advisory in v1 — ingest already
-                        // happened, so "consumed" does not un-ingest.
-                        contactStore?.ingest(event)
-                        pluginCoTDispatch?.invoke(event)
-                        // #179 — offer the server-origin CoT to the mesh↔server
-                        // relay. It no-ops unless the gateway is on and both
-                        // transports are up, and hard-throttles server→mesh.
-                        inboundRelay?.invoke(event)
-                    }
-                }
+                ingestFrame(xml, server)
             }
         }
         conn.connect()
@@ -425,6 +457,9 @@ class ServerManager(
     }
 
     private suspend fun peekActiveId(): String? = store.activeServerId.firstOrNull()
+
+    /** The entry already there for [server]'s endpoint ([TAKServer.matchesEndpoint]), if any. */
+    fun serverAt(server: TAKServer): TAKServer? = _servers.value.firstOrNull { it.matchesEndpoint(server) }
 
     fun addServer(server: TAKServer): TAKServer {
         val existing = _servers.value.firstOrNull { it.matchesEndpoint(server) }
