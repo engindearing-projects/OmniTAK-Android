@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import soy.engindearing.omnitak.mobile.data.CoTEvent
+import soy.engindearing.omnitak.mobile.data.CoTSource
 
 /**
  * #119 — Persists locally-dropped point markers across process death.
@@ -32,6 +33,7 @@ class LocalMarkerStore(context: Context) {
         val localOnly = markers.filter { it.uid.startsWith("local-") }
         dataStore.edit { prefs ->
             prefs[KEY_MARKERS] = encode(localOnly)
+            prefs.remove(KEY_UNOWNED_MARKERS)
         }
     }
 
@@ -39,12 +41,21 @@ class LocalMarkerStore(context: Context) {
      *  has been stored yet or when the JSON blob is corrupt. */
     suspend fun load(): List<CoTEvent> {
         val prefs = dataStore.data.first()
-        val raw = prefs[KEY_MARKERS] ?: return emptyList()
-        return runCatching { decode(raw) }.getOrElse { emptyList() }
+        prefs[KEY_MARKERS]?.let { raw -> return runCatching { decode(raw) }.getOrElse { emptyList() } }
+        // Saved before markers recorded whether they were made here.
+        val old = prefs[KEY_UNOWNED_MARKERS] ?: return emptyList()
+        return runCatching { markOwned(decode(old)) }.getOrElse { emptyList() }
     }
 
     companion object {
-        private val KEY_MARKERS = stringPreferencesKey("local_markers_json")
+        private val KEY_MARKERS = stringPreferencesKey("local_markers_v2_json")
+        private val KEY_UNOWNED_MARKERS = stringPreferencesKey("local_markers_json")
+
+        /** Older saves held teammates' `local-` markers too; those say a server or the mesh sent them. */
+        fun markOwned(markers: List<CoTEvent>): List<CoTEvent> = markers.map {
+            val here = it.source == null || it.source.transport == CoTSource.Transport.LOCAL
+            it.copy(ownedHere = it.ownedHere || here)
+        }
 
         /** Serialise [markers] to a compact JSON string. */
         fun encode(markers: List<CoTEvent>): String =
