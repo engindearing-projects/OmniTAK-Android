@@ -297,7 +297,10 @@ class DataPackages(
                 taken = list.size < MAX_PENDING
                 if (taken) list + Pending(UUID.randomUUID().toString(), name, preview, copy) else list
             }
-            if (!taken) copy.delete()
+            if (!taken) {
+                copy.delete()
+                report(Report(null, "other packages are still waiting for an answer; answer those first", name))
+            }
         }
     }
 

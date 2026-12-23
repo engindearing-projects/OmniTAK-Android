@@ -38,4 +38,13 @@ class ContactStoreSentFromHereTest {
         store.ingest(event("local-1", CoTSource.takServer("HQ")))
         assertTrue(ContactStore.sentFromHere(store.contacts.value.getValue("local-1")))
     }
+
+    @Test fun markers_saved_by_an_older_version_are_still_this_phone_s() {
+        val old = listOf(
+            event("local-1", CoTSource.LOCAL),
+            event("local-2"),
+            event("local-3", CoTSource.takServer("HQ")),
+        )
+        assertTrue(LocalMarkerStore.markOwned(old).map { ContactStore.sentFromHere(it) } == listOf(true, true, false))
+    }
 }
