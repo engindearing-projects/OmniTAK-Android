@@ -279,7 +279,7 @@ class MissionSubscriptions(
             kept.forEach { s ->
                 s.items.values.forEach { item ->
                     val xml = item.xml ?: return@forEach
-                    if (item.own) putOwnBack(xml) else putOnMap(xml, s.label)
+                    if (item.own) putOwnBack(xml) else putOnMap(xml, s)
                 }
             }
             if (kept.isNotEmpty()) Log.i(TAG, "Restored ${kept.size} mission subscription(s)")
@@ -333,11 +333,11 @@ class MissionSubscriptions(
                 if (s.serverId != server.id || s.key !in keys) return@map s
                 val item = s.items[uid] ?: return@map s
                 if (item.own) return@map s
-                label = s.label
+                if (!item.keep) label = s.label
                 s.copy(items = s.items + (uid to item.copy(xml = xml)))
             }
         }
-        if (label != null) saveSoon()
+        saveSoon()
         return label
     }
 
@@ -700,7 +700,7 @@ class MissionSubscriptions(
                 val xml = freshest(s.key, uid, fetched[uid] ?: continue) ?: continue
                 val item = items[uid] ?: continue
                 items[uid] = item.copy(xml = xml)
-                putOnMap(xml, s.label)
+                putOnMap(xml, s)
             }
         }
         return s.copy(items = items, files = files)
@@ -715,7 +715,7 @@ class MissionSubscriptions(
         for ((uid, xml) in fetched) {
             val item = items[uid] ?: continue
             items[uid] = item.copy(xml = xml)
-            putOnMap(xml, s.label)
+            putOnMap(xml, s)
         }
         return s.copy(items = items)
     }
@@ -742,7 +742,7 @@ class MissionSubscriptions(
             } else {
                 val xml = freshest(s.key, uid, byUid[uid] ?: was?.xml)
                 items[uid] = Item(info, xml = xml, keep = was?.keep == true || uid in already)
-                xml?.let { putOnMap(it, s.label) }
+                xml?.let { putOnMap(it, s) }
             }
         }
         s.items.forEach { (uid, item) -> if (uid !in items && !item.own && !item.keep) takeOffMap(uid, except = s.key) }
@@ -810,14 +810,20 @@ class MissionSubscriptions(
     private fun eventTime(xml: String): java.time.Instant? = CoTParser.parse(xml)?.timeIso
         ?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
 
-    private fun putOnMap(xml: String, label: String) {
-        ShapeXml.parse(xml, receivedFrom = label)?.let {
-            drawingStore.receive(it)
+    private fun putOnMap(xml: String, s: Subscription) {
+        val label = s.label
+        ShapeXml.parse(xml, receivedFrom = label)?.let { shape ->
+            // What a data package or a server put there first keeps saying so.
+            val from = drawingStore.drawings.value.firstOrNull { it.id == shape.id }?.receivedFrom
+            drawingStore.receive(
+                shape.copy(serverId = s.serverId, receivedFrom = from?.takeUnless { isLabel(it) } ?: label),
+            )
             return
         }
         val event = CoTParser.parse(xml) ?: return
         if (event.type.startsWith("t-")) return
-        contactStore.ingest(event.copy(source = CoTSource(CoTSource.Transport.OTHER, label)))
+        val from = contactStore.contacts.value[event.uid]?.source?.takeUnless { isLabel(it.detail) }
+        contactStore.ingest(event.copy(source = from ?: CoTSource(CoTSource.Transport.OTHER, label)))
     }
 
     /**

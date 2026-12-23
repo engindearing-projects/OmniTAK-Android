@@ -406,6 +406,15 @@ class MissionSubscriptionsTest {
         assertTrue(drawings.drawings.value.none { it.id == "mine" })
     }
 
+    @Test fun `a mission's shape goes back to its server, and what was there first keeps its source`() = runTest {
+        contacts.ingest(CoTEvent(uid = "m1", type = "a-h-G", lat = 1.0, lon = 2.0, source = CoTSource.takServer("HQ")))
+        val s = subs()
+        subscribed(s)
+        assertEquals(server.id, drawings.drawings.value.single { it.id == "s1" }.serverId)
+        assertEquals(CoTSource.takServer("HQ"), contacts.contacts.value["m1"]?.source)
+        assertNull(s.item("m1", marker("m1", "Hostile 1"), server))
+    }
+
     @Test fun `an item two missions hold stays on the map until neither does`() = runTest {
         api.missions["OPS2"] = api.missions["OPS"]!!.copy(name = "OPS2", files = emptyList())
         api.cots["OPS2"] = api.cots["OPS"]!!
